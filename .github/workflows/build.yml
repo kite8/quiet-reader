@@ -31,6 +31,8 @@ jobs:
           node --check dist/quiet-reader.user.js
           node tests/automation_unit.cjs
           node tests/reader_unit.cjs
+          node tests/progress_unit.cjs
+          node tests/native_unit.cjs
           python3 build.py --check
       - name: Prepare isolated browser tests
         run: |
@@ -38,7 +40,9 @@ jobs:
           .venv/bin/python -m pip install -r tests/requirements.txt
           .venv/bin/python -m playwright install --with-deps chromium
       - name: Test mocked reading flows
-        run: .venv/bin/python tests/browser_smoke.py
+        run: |
+          .venv/bin/python tests/browser_smoke.py
+          .venv/bin/python tests/reading_regressions.py
       - name: Publish verified release files
         run: |
           git fetch origin main
