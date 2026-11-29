@@ -14,10 +14,23 @@ import re
 import shutil
 import traceback
 from urllib.parse import parse_qs, urlencode, urlparse
+from weakref import WeakSet
 
 from playwright.async_api import Error as PlaywrightError, async_playwright
 
-from browser_smoke import Fixture, ORIGIN, ROOT, SETTINGS_KEY, advance, current
+from browser_smoke import Fixture, ORIGIN, ROOT, SETTINGS_KEY, advance as advance_clock, current
+
+
+CLOCKED_PAGES = WeakSet()
+
+
+async def advance(page, milliseconds):
+    if page in CLOCKED_PAGES:
+        await advance_clock(page, milliseconds)
+    else:
+        # Native handoffs inspect actual navigation PerformanceEntries, which
+        # Playwright's full clock replaces with an empty list. Keep these real.
+        await asyncio.sleep(milliseconds / 1000)
 
 
 class ReadingFixture(Fixture):
@@ -34,8 +47,7 @@ class ReadingFixture(Fixture):
         self.handoff_behavior = None
         self.handoff_url = None
         self.handoff_intercepted = False
-        self.document_requested = asyncio.Event()
-        self.release_document = asyncio.Event()
+        self.use_mock_clock = True
 
     def account_topic(self, topic):
         return self.username or "anonymous", topic
@@ -72,6 +84,21 @@ class ReadingFixture(Fixture):
         })
 
     def native_html(self, topic, floor=1):
+        clock_script = ""
+        if self.handoff_behavior == "expired":
+            clock_script = """<script>(() => {
+              const record = JSON.parse(sessionStorage.getItem('quiet_reader_native_handoff_v1') || 'null');
+              const realNow = Date.now.bind(Date);
+              const entry = performance.getEntriesByType('navigation')[0];
+              window.__fixtureHandoffEvidence = {
+                exists: !!record, issuedAt: record?.issuedAt, expiresAt: record?.expiresAt,
+                nonce: record?.nonce, realNow: realNow(), navigation: entry?.toJSON()
+              };
+              // Only move the destination wall clock. Do not replace timers,
+              // performance, the navigation entry or the production record.
+              Date.now = () => realNow() + 46000;
+              window.__fixtureHandoffEvidence.destinationNow = Date.now();
+            })();</script>"""
         articles = []
         for number in range(1, self.sizes[topic] + 1):
             post = self.post(topic, number)
@@ -95,7 +122,7 @@ class ReadingFixture(Fixture):
             '<main><div class="post-stream">' + ''.join(articles) +
             '<div class="post-stream__bottom-boundary"></div></div>'
             '<div id="topic-bottom"></div><section class="suggested-topics">'
-            '<a class="title" href="/t/example/102">另一个话题</a></section></main>'
+            '<a class="title" href="/t/example/102">另一个话题</a></section></main>' + clock_script +
             # Model the site's own topic-route positioning before the userscript.
             f'<script>document.getElementById("post_{floor}")?.scrollIntoView();</script>'
             '<script src="/quiet-reader-test.js"></script></html>'
@@ -171,10 +198,7 @@ class ReadingFixture(Fixture):
             if query.get("qrnav") and not self.handoff_intercepted:
                 self.handoff_intercepted = True
                 self.handoff_url = request.url
-                self.document_requested.set()
-                if self.handoff_behavior == "expired":
-                    await self.release_document.wait()
-                elif self.handoff_behavior in ("wrong_nonce", "wrong_floor"):
+                if self.handoff_behavior in ("wrong_nonce", "wrong_floor"):
                     if self.handoff_behavior == "wrong_nonce":
                         query["qrnav"] = [query["qrnav"][0] + "-wrong"]
                         target = path
@@ -205,7 +229,9 @@ class ReadingFixture(Fixture):
         page.set_default_timeout(12000)
         await page.goto(ORIGIN + "/latest")
         await page.wait_for_selector("#quiet-reader-controls")
-        await page.clock.install()
+        if self.use_mock_clock:
+            await page.clock.install()
+            CLOCKED_PAGES.add(page)
         return context, page
 
 
@@ -488,8 +514,18 @@ async def wait_state(page, states, seconds=20):
     raise AssertionError({"wanted": states, "actual": await current(page), "url": page.url})
 
 
+async def wait_native_document(page, topic=101):
+    # A click's async fetch may navigate after it returns. A selector alone can
+    # match the old list document; first require the actual destination and load.
+    await page.wait_for_url(re.compile(rf"/t/example/{topic}(?:/\d+)?(?:\?|$)"), wait_until="load")
+    await page.wait_for_function("window.__qr?.automation && document.getElementById('quiet-reader-controls')")
+    entry = await page.evaluate("performance.getEntriesByType('navigation')[0]?.toJSON()")
+    assert entry and entry["type"] == "navigate", entry
+
+
 async def test_native_mode_controls_next_and_refresh(browser):
     fixture = ReadingFixture()
+    fixture.use_mock_clock = False
     fixture.sizes = {101: 4, 102: 4, 103: 4}
     fixture.post_height = 1000
     context, page = await fixture.new_page(browser, {
@@ -500,7 +536,7 @@ async def test_native_mode_controls_next_and_refresh(browser):
         await page.get_by_role("combobox", name="阅读模式", exact=True).select_option("native")
         await page.wait_for_function("__qr.settings.get('readingMode') === 'native'")
         await page.get_by_role("button", name="开始", exact=True).click()
-        await page.wait_for_url(re.compile(r"/t/(?:example/)?101(?:/1)?(?:\?|$)"))
+        await wait_native_document(page)
         await wait_state(page, {"running"})
         assert await page.locator(".ldp-overlay").count() == 0
         before = await page.evaluate("scrollY")
@@ -540,6 +576,7 @@ async def test_native_mode_controls_next_and_refresh(browser):
 
 async def test_mode_round_trip_preserves_floor_without_native_underlay(browser):
     fixture = ReadingFixture()
+    fixture.use_mock_clock = False
     fixture.sizes = {101: 6, 102: 4, 103: 4}
     fixture.post_height = 1500
     context, page = await fixture.new_page(browser, {
@@ -551,7 +588,8 @@ async def test_mode_round_trip_preserves_floor_without_native_underlay(browser):
         await jump_floor(page, 3)
         await panel(page)
         await page.get_by_role("combobox", name="阅读模式", exact=True).select_option("native")
-        await page.wait_for_url(re.compile(r"/t/example/101/3(?:\?|$)"))
+        await wait_native_document(page)
+        assert re.search(r"/t/example/101/3(?:\?|$)", page.url), page.url
         await page.wait_for_function("window.__qr?.reader.getCurrent()?.ready")
         assert await page.locator(".ldp-overlay").count() == 0
         assert await page.locator(".post-stream").count() == 1
@@ -592,6 +630,7 @@ async def test_mode_round_trip_preserves_floor_without_native_underlay(browser):
 async def test_native_handoff_exact_target_and_expiry(browser):
     for behavior in ("wrong_nonce", "wrong_floor", "expired"):
         fixture = ReadingFixture()
+        fixture.use_mock_clock = False
         fixture.sizes = {101: 4, 102: 4, 103: 4}
         fixture.post_height = 700
         fixture.handoff_behavior = behavior
@@ -599,24 +638,22 @@ async def test_native_handoff_exact_target_and_expiry(browser):
             "readingMode": "native", "autoScroll": True, "autoNext": True,
             "speed": "fast", "queueScope": "latest", "panelOpen": True,
         })
-        click_task = None
         try:
-            if behavior == "expired":
-                click_task = asyncio.create_task(page.get_by_role("button", name="开始", exact=True).click(timeout=20000))
-                await asyncio.wait_for(fixture.document_requested.wait(), timeout=12)
-                # The production code produced the authorization. Advance time while
-                # the destination response is delayed; never fabricate a token.
-                # Move the wall clock without firing unrelated request timeouts;
-                # this isolates the handoff TTL while its 120-second lease is valid.
-                await page.clock.set_system_time(await page.evaluate("Date.now() + 46000"))
-                fixture.release_document.set()
-                await click_task
-            else:
-                await page.get_by_role("button", name="开始", exact=True).click()
-            await page.wait_for_selector("#quiet-reader-controls")
+            await page.get_by_role("button", name="开始", exact=True).click()
+            await wait_native_document(page)
             await advance(page, 5000)
             state = await current(page)
             assert fixture.handoff_url and "qrnav=" in fixture.handoff_url, behavior
+            if behavior == "expired":
+                evidence = await page.evaluate("window.__fixtureHandoffEvidence")
+                assert evidence and evidence["exists"], evidence
+                assert evidence["issuedAt"] <= evidence["realNow"] < evidence["expiresAt"], evidence
+                assert evidence["expiresAt"] - evidence["issuedAt"] == 45000, evidence
+                assert evidence["destinationNow"] > evidence["expiresAt"], evidence
+                assert evidence["nonce"] == parse_qs(urlparse(fixture.handoff_url).query)["qrnav"][0]
+                assert evidence["navigation"]["type"] == "navigate", evidence
+                assert evidence["navigation"]["name"] == fixture.handoff_url, evidence
+                assert await page.evaluate("sessionStorage.getItem('quiet_reader_native_handoff_v1')") is None
             assert state["state"] == "idle", (behavior, state)
             before = await page.evaluate("scrollY")
             await advance(page, 5000)
@@ -625,10 +662,6 @@ async def test_native_handoff_exact_target_and_expiry(browser):
             assert not any(request["method"] != "GET" for request in fixture.requests)
             assert not fixture.errors, fixture.errors
         finally:
-            fixture.release_document.set()
-            if click_task and not click_task.done():
-                click_task.cancel()
-                await asyncio.gather(click_task, return_exceptions=True)
             await context.close()
 
 
