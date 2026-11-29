@@ -83,6 +83,13 @@ class ReadingFixture(Fixture):
             "query": parsed.query, "body": request.post_data,
         })
 
+    @staticmethod
+    def navigation_document(target):
+        # A fulfilled HTTP redirect can bypass Playwright's next route handler.
+        # Start a fresh document navigation so its destination stays intercepted.
+        return ('<!doctype html><meta charset="utf-8"><title>Fixture navigation</title>'
+                '<script>location.replace(' + json.dumps(target) + ');</script>')
+
     def native_html(self, topic, floor=1):
         clock_script = ""
         if self.handoff_behavior == "expired":
@@ -189,11 +196,10 @@ class ReadingFixture(Fixture):
             floor_index = 2 if parts[1].isdigit() else 3
             floor = int(parts[floor_index]) if len(parts) > floor_index else 1
             if parts[1] == "-":
-                # Discourse canonicalizes a placeholder slug and drops unknown
-                # parameters. Successful continuation must use JSON's real slug.
-                await route.fulfill(status=301, headers={
-                    "location": f"/t/example/{topic}/{floor}",
-                })
+                # Model document canonicalization dropping unknown parameters;
+                # successful continuation must use JSON's real slug directly.
+                await route.fulfill(content_type="text/html", body=self.navigation_document(
+                    f"/t/example/{topic}/{floor}"))
                 return
             if query.get("qrnav") and not self.handoff_intercepted:
                 self.handoff_intercepted = True
@@ -204,7 +210,8 @@ class ReadingFixture(Fixture):
                         target = path
                     else:
                         target = f"/t/example/{topic}/2"
-                    await route.fulfill(status=302, headers={"location": target + "?" + urlencode(query, doseq=True)})
+                    await route.fulfill(content_type="text/html", body=self.navigation_document(
+                        target + "?" + urlencode(query, doseq=True)))
                     return
             await route.fulfill(content_type="text/html", body=self.native_html(topic, floor))
             return
@@ -661,6 +668,15 @@ async def test_native_handoff_exact_target_and_expiry(browser):
             assert await page.locator(".ldp-overlay").count() == 0
             assert not any(request["method"] != "GET" for request in fixture.requests)
             assert not fixture.errors, fixture.errors
+        except Exception:
+            details = {"behavior": behavior, "final_url": page.url,
+                       "errors": fixture.errors, "recent_requests": fixture.requests[-12:]}
+            try:
+                details["title"] = await page.title()
+            except PlaywrightError as error:
+                details["title_error"] = str(error)
+            print("HANDOFF DIAGNOSTIC", json.dumps(details, ensure_ascii=False), flush=True)
+            raise
         finally:
             await context.close()
 
