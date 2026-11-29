@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import traceback
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from playwright.async_api import Error as PlaywrightError, async_playwright
@@ -211,7 +212,11 @@ class ReadingFixture(Fixture):
 async def panel(page, opened=True):
     dialog = page.get_by_role("dialog", name="阅读控制台", exact=True)
     if await dialog.is_visible() != opened:
-        await page.get_by_role("button", name="打开阅读控制台", exact=True).click()
+        if opened:
+            await page.get_by_role("button", name="打开阅读控制台", exact=True).click()
+        else:
+            await dialog.get_by_role("button", name="收起控制台", exact=True).click()
+    await dialog.wait_for(state="visible" if opened else "hidden")
 
 
 async def open_popup(page):
@@ -629,6 +634,7 @@ async def test_native_handoff_exact_target_and_expiry(browser):
 
 async def run_regressions(browser):
     results = []
+    failures = []
     tests = (
         test_nested_gap_resume_and_account_scope,
         test_server_gap_recovery_without_local_history,
@@ -641,9 +647,17 @@ async def run_regressions(browser):
         test_native_handoff_exact_target_and_expiry,
     )
     for test in tests:
-        await test(browser)
-        results.append(test.__name__)
-        print("PASS", test.__name__, flush=True)
+        try:
+            await test(browser)
+        except Exception as error:
+            failures.append(f"{test.__name__}: {type(error).__name__}: {error}")
+            print("FAIL", test.__name__, flush=True)
+            traceback.print_exc()
+        else:
+            results.append(test.__name__)
+            print("PASS", test.__name__, flush=True)
+    if failures:
+        raise AssertionError("Browser regressions failed:\n" + "\n".join(failures))
     return results
 
 
