@@ -21,7 +21,7 @@ def render():
 // @name         Quiet Reader · 阅读控制台
 // @namespace    {homepage}
 // @version      {version}
-// @description  弹窗阅读、独立功能开关与可暂停的连续浏览。
+// @description  原生与弹窗双模式、逐楼续读、楼层跳转与可暂停的连续浏览。
 // @author       Fashion; kite8
 // @license      MIT
 // @match        https://linux.do/*
@@ -38,13 +38,15 @@ def render():
     reader = re.sub(r"\A// ==UserScript==.*?// ==/UserScript==\s*", "", reader, count=1, flags=re.S)
     panel = (ROOT / "src/settings-panel.js").read_text(encoding="utf-8")
     panel = panel.replace("__QUIET_READER_VERSION__", version)
+    progress = (ROOT / "src/progress.js").read_text(encoding="utf-8")
+    native = (ROOT / "src/native-reader.js").read_text(encoding="utf-8")
     automation = (ROOT / "src/automation.js").read_text(encoding="utf-8")
     anchor = "  'use strict';"
     if reader.count(anchor) != 1 or not reader.rstrip().endswith("})();"):
         raise ValueError("Reader wrapper changed; review module insertion points")
-    reader = reader.replace(anchor, anchor + "\n\n" + panel.rstrip() + "\n", 1)
+    reader = reader.replace(anchor, anchor + "\n\n" + panel.rstrip() + "\n\n" + progress.rstrip() + "\n", 1)
     end = reader.rfind("})();")
-    reader = reader[:end] + automation.rstrip() + "\n\n  LDR.ui.init();\n  LDR.automation.init();\n" + reader[end:]
+    reader = reader[:end] + native.rstrip() + "\n\n" + automation.rstrip() + "\n\n  LDR.ui.init();\n  LDR.nativeReader.init();\n  LDR.automation.init();\n  LDR.reader.init();\n" + reader[end:]
     license_text = (ROOT / "LICENSE").read_text(encoding="utf-8").strip()
     provenance = "Reader foundation: Fashion, MIT. Source and revision are recorded in NOTICE."
     code = header + "\n/*\n" + provenance + "\n\n" + license_text + "\n*/\n\n" + reader.rstrip() + "\n"
