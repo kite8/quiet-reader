@@ -4,7 +4,16 @@
     "test_automatic",
     "test_stop_and_errors",
     "test_tracking_and_visibility",
-    "test_schedule"
+    "test_schedule",
+    "test_nested_gap_resume_and_account_scope",
+    "test_server_gap_recovery_without_local_history",
+    "test_first_post_children_and_real_flat_mode",
+    "test_floor_inputs_keep_a_contiguous_window",
+    "test_wrong_anchor_is_not_silently_relabelled",
+    "test_slider_real_drag_and_touch_cancel",
+    "test_native_mode_controls_next_and_refresh",
+    "test_mode_round_trip_preserves_floor_without_native_underlay",
+    "test_native_handoff_exact_target_and_expiry"
   ],
   "network": "all routes mocked; no real site requests"
 }

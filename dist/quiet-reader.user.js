@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Quiet Reader · 阅读控制台
 // @namespace    https://github.com/kite8/quiet-reader
-// @version      2.1.1
-// @description  弹窗阅读、独立功能开关与可暂停的连续浏览。
+// @version      2.2.0
+// @description  原生与弹窗双模式、逐楼续读、楼层跳转与可暂停的连续浏览。
 // @author       Fashion; kite8
 // @license      MIT
 // @match        https://linux.do/*
@@ -47,9 +47,10 @@ SOFTWARE.
 
   // Quiet Reader: settings, events and isolated control panel.
   const LDR = (() => {
-    const VERSION = '2.1.1';
+    const VERSION = '2.2.0';
     const STORAGE_KEY = 'quiet_reader_settings_v1';
     const defaults = Object.freeze({
+      readingMode: 'popup',
       popupEnabled: true, interceptNotifications: true, interceptSearch: true, resumeReading: true,
       nestedReplies: true, imageLightbox: true, userCards: true, mathRendering: true,
       videoPlayer: true, spoilerProtection: true, showReactions: true, showReply: true,
@@ -67,6 +68,7 @@ SOFTWARE.
       topicTimeoutSeconds: [30, 1800], likeProbability: [1, 50], maxLikes: [0, 100],
     };
     const choices = {
+      readingMode: ['popup', 'native'],
       speed: ['slow', 'normal', 'fast'], queueScope: ['current', 'latest', 'new', 'unread'],
     };
     const handlers = new Map();
@@ -200,13 +202,13 @@ SOFTWARE.
           ['popupEnabled', '标题弹窗预览', '关闭后恢复普通页面跳转，并停止自动阅读。'],
           ['interceptNotifications', '通知中的帖子也用弹窗', '对通知入口即时生效。'],
           ['interceptSearch', '搜索结果也用弹窗', '对搜索结果入口即时生效。'],
-          ['resumeReading', '从未读位置接着读', '下次打开帖子生效。'],
+          ['resumeReading', '从最早未读楼层接着读', '按逐楼阅读记录续读，不把到过的最高楼层当成全部已读。'],
         ],
       },
       {
         title: '内容显示', subtitle: '控制阅读窗口中的内容增强。',
         items: [
-          ['nestedReplies', '楼中楼排版', '开启嵌套缩进；关闭后使用平铺排版。'],
+          ['nestedReplies', '楼中楼排版', '关闭后按标准楼层顺序加载，可查看树形视图中未展开的回复。'],
           ['imageLightbox', '原图灯箱', '点击图片时使用大图查看器。'],
           ['userCards', '用户资料卡', '点击头像或名字时显示资料卡。'],
           ['mathRendering', '数学公式渲染', '对新加载内容生效；当前公式不重建。'],
@@ -250,7 +252,7 @@ SOFTWARE.
     }
 
     function renderMarkup() {
-      const reading = featureGroups.map(group => section(group.title, group.subtitle, group.items.map(item => checkbox(...item)).join(''))).join('');
+      const reading = '<p class="section-note native-scope-note" hidden>原生页面的排版、互动和阅读进度由站点管理。以下增强开关保留设置，在切回增强弹窗后生效。</p>' + featureGroups.map(group => section(group.title, group.subtitle, group.items.map(item => checkbox(...item)).join(''))).join('');
       const automatic = section('阅读节奏', '设置不会自行开始运行，点击上方“开始”后生效。',
         `<label class="field-row"><span class="setting-label">阅读速度</span><select data-setting="speed" aria-label="阅读速度"><option value="slow">慢速</option><option value="normal">正常</option><option value="fast">快速</option></select></label>` +
         checkbox('randomPacing', '轻微变化阅读节奏', '在选定速度附近调整停留时间。') +
@@ -262,7 +264,7 @@ SOFTWARE.
           numberInput('maxFloors', '每帖楼层上限', '楼', '0 表示不设楼层上限。') +
           numberInput('topicTimeoutSeconds', '单帖停留上限', '秒', '避免在单个帖子中一直等待。')) +
         section('自动点赞', '默认关闭。点赞数量不会成为必须完成的阅读目标。',
-          checkbox('autoLike', '允许自动点赞', '仅在自动阅读运行期间生效。') +
+          checkbox('autoLike', '允许自动点赞', '仅增强弹窗模式支持；原生模式保留站点的手动互动。') +
           `<div data-depends="autoLike">${checkbox('likeMainOnly', '只赞主帖', '不对回复自动点赞。')}${numberInput('likeProbability', '点赞概率', '%')}${numberInput('maxLikes', '本轮最多点赞', '次', '0 表示不执行任何自动点赞。')}</div>`);
       const schedule = section('每日计划', '仅在浏览器页面保持打开时检查，使用浏览器本地时间。',
         checkbox('scheduleEnabled', '定时启动', '关闭仅取消未来启动，不会停止当前这一轮。') +
@@ -276,11 +278,12 @@ SOFTWARE.
         <button type="button" class="launcher" title="打开阅读控制台" aria-label="打开阅读控制台" aria-expanded="false">${icons.book}<span class="launcher-dot" hidden></span></button>
         <section class="panel" role="dialog" aria-label="阅读控制台" aria-modal="false" hidden>
           <header class="panel-header"><span class="brand-mark">${icons.book}</span><div class="brand"><strong>Quiet Reader</strong><span>阅读控制台 <small>v${VERSION}</small></span></div><button type="button" class="icon-button" data-action="close" title="收起控制台" aria-label="收起控制台">${icons.close}</button></header>
+          <div class="mode-area"><label class="mode-row"><span class="setting-label">阅读模式</span><select data-setting="readingMode" aria-label="阅读模式"><option value="popup">增强弹窗</option><option value="native">站点原生</option></select></label><p class="mode-note">使用增强阅读弹窗，可按需调整下方功能。</p></div>
           <div class="run-area"><div class="state-line"><span class="state-badge" data-state="idle"><i></i><span class="state-label">未开始</span></span><span class="elapsed">00:00</span></div><p class="status-reason" aria-live="polite">选择功能后，按需要开始阅读。</p>
             <div class="run-actions"><button type="button" class="primary" data-action="start">开始</button><button type="button" class="secondary" data-action="pause">暂停</button><button type="button" class="danger" data-action="stop">停止</button><button type="button" class="secondary next" data-action="next">下一帖 ${icons.chevron}</button></div>
             <div class="quick-settings">${checkbox('autoScroll', '自动滚动', '', true)}${checkbox('autoNext', '自动下一帖', '', true)}</div>
             <p class="start-hint">启用一项自动功能后，点击“开始”。</p>
-            <div class="progress-grid"><div><strong data-metric="completedTopics">0</strong><span>已完成帖子</span></div><div><strong data-metric="readPosts">0</strong><span>已上报楼层</span></div><div><strong data-metric="likedPosts">0</strong><span>自动点赞</span></div></div>
+            <div class="progress-grid"><div><strong data-metric="completedTopics">0</strong><span>已完成帖子</span></div><div><strong data-metric="readPosts">0</strong><span class="read-metric-label">已上报楼层</span></div><div><strong data-metric="likedPosts">0</strong><span>自动点赞</span></div></div>
           </div>
           <div class="tabs" role="tablist" aria-label="控制台设置"><button type="button" role="tab" aria-selected="true" aria-controls="qr-tab-reading" id="qr-tab-btn-reading" data-tab="reading">阅读功能</button><button type="button" role="tab" aria-selected="false" aria-controls="qr-tab-auto" id="qr-tab-btn-auto" data-tab="auto" tabindex="-1">自动阅读</button><button type="button" role="tab" aria-selected="false" aria-controls="qr-tab-plan" id="qr-tab-btn-plan" data-tab="plan" tabindex="-1">计划与日志</button></div>
           <div class="settings-body"><div role="tabpanel" id="qr-tab-reading" aria-labelledby="qr-tab-btn-reading" data-page="reading">${reading}</div><div role="tabpanel" id="qr-tab-auto" aria-labelledby="qr-tab-btn-auto" data-page="auto" hidden>${automatic}</div><div role="tabpanel" id="qr-tab-plan" aria-labelledby="qr-tab-btn-plan" data-page="plan" hidden>${schedule}</div></div>
@@ -295,6 +298,7 @@ SOFTWARE.
       .launcher{pointer-events:auto;display:grid;place-items:center;position:relative;width:54px;height:54px;margin-left:auto;border:1px solid #267c69;border-radius:18px;color:#fff;background:#176c59;box-shadow:0 5px 22px #17392d40;transition:background .15s,transform .15s}.launcher:hover{background:#105947;transform:translateY(-2px)}.launcher svg{width:26px;height:26px}.launcher-dot{position:absolute;right:7px;top:7px;width:9px;height:9px;border-radius:50%;background:#b8f6a1;border:2px solid #176c59}
       .panel{pointer-events:auto;position:absolute;right:0;bottom:66px;display:flex;flex-direction:column;width:448px;max-width:calc(100vw - 32px);height:min(760px,calc(100dvh - 110px));min-height:290px;border:1px solid #d8e3df;border-radius:18px;background:#fff;overflow:hidden;box-shadow:0 18px 64px #183b3238,0 2px 8px #183b3214}
       .panel-header{display:flex;align-items:center;gap:11px;flex:none;padding:15px 17px;background:#f7faf9;border-bottom:1px solid #e6edeb}.brand-mark{display:grid;place-items:center;width:38px;height:38px;background:#e2f0ea;border-radius:12px;color:#176c59}.brand{display:flex;flex-direction:column;flex:1;min-width:0}.brand strong{font-size:17px;line-height:1.25;letter-spacing:.1px}.brand>span{font-size:14px;color:#61716b}.brand small{margin-left:6px;font-size:14px;color:#83918b}.icon-button{display:grid;place-items:center;width:36px;height:36px;border:0;border-radius:9px;background:transparent;color:#61716b}.icon-button:hover{background:#e9f0ed}
+      .mode-area{flex:none;padding:8px 17px 9px;border-bottom:1px solid #e6edeb;background:#fbfdfc}.mode-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.mode-row select{width:155px}.mode-note{margin-top:5px;font-size:13px;line-height:1.5;color:#6b7b72}.native-scope-note{padding:12px;border:1px solid #dce9e2;background:#f5faf7;border-radius:9px;margin-top:14px}.mode-unavailable{opacity:.55}
       .run-area{padding:13px 17px 12px;flex:none;border-bottom:1px solid #e6edeb}.state-line{display:flex;justify-content:space-between;align-items:center;gap:10px}.state-badge{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:650;color:#566961}.state-badge i{width:7px;height:7px;border-radius:50%;background:#9aa9a3}.state-badge[data-state=running]{color:#176c59}.state-badge[data-state=running] i{background:#219373;box-shadow:0 0 0 3px #e1f2eb}.state-badge[data-state=paused]{color:#9b641b}.state-badge[data-state=paused] i{background:#c18c3f}.state-badge[data-state=error]{color:#a44444}.state-badge[data-state=error] i{background:#c35f5f}.elapsed{font-variant-numeric:tabular-nums;font-size:14px;color:#6d7b75}.status-reason{font-size:14px;color:#6b7873;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:20px;margin-top:5px}.run-actions{display:grid;grid-template-columns:1fr 1fr 1fr 1.2fr;gap:7px;margin-top:11px}
       .primary,.secondary,.danger{display:flex;align-items:center;justify-content:center;min-height:36px;padding:6px 9px;border-radius:9px;font-size:14px;font-weight:600;border:1px solid transparent;white-space:nowrap}.primary{background:#176c59;color:white}.primary:hover:not(:disabled){background:#105947}.secondary{background:#f7f9f8;border-color:#dbe4df;color:#40554b}.secondary:hover:not(:disabled){background:#edf3ef}.danger{color:#a54646;background:#fff7f6;border-color:#f0d6d4}.danger:hover:not(:disabled){background:#feeae7}.next{gap:2px}.next svg{width:16px;height:16px}.full{width:100%;margin-top:10px}
       .quick-settings{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-top:9px}.switch-row{display:flex;position:relative;align-items:center;gap:12px;min-height:55px;padding:10px 0;cursor:pointer;border-bottom:1px solid #edf1ef}.switch-row:last-child{border-bottom:0}.switch-row.compact{min-height:36px;padding:4px 0;border:0;gap:7px}.compact .setting-label{font-size:14px}.setting-copy{display:flex;flex:1;min-width:0;flex-direction:column}.setting-label{font-size:14px;line-height:1.45;color:#293d33;font-weight:500}.setting-hint{font-size:14px;line-height:1.55;color:#77877e;margin-top:3px}.switch-row>input{position:absolute;right:0;width:38px;height:24px;margin:0;opacity:0;cursor:pointer;z-index:1}.switch{position:relative;display:block;flex:none;width:36px;height:21px;border-radius:20px;background:#cad4ce;transition:background .16s}.switch::after{content:"";position:absolute;width:15px;height:15px;left:3px;top:3px;border-radius:50%;background:white;box-shadow:0 1px 3px #243e302b;transition:transform .16s}.switch-row>input:checked+.switch{background:#248468}.switch-row>input:checked+.switch::after{transform:translateX(15px)}.switch-row>input:focus-visible+.switch{outline:3px solid #6fb8a2;outline-offset:3px}.switch-row>input:disabled+.switch{opacity:.4}.switch-row:has(input:disabled){cursor:not-allowed}.start-hint{font-size:14px;line-height:1.5;color:#8b6a33;padding-top:1px}.progress-grid{display:grid;grid-template-columns:repeat(3,1fr);margin-top:8px;background:#f5f8f6;border-radius:10px;padding:8px 0}.progress-grid>div{display:flex;flex-direction:column;align-items:center;border-right:1px solid #e2e9e5}.progress-grid>div:last-child{border:0}.progress-grid strong{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.25;color:#294c3d}.progress-grid span{font-size:14px;color:#7b8b82;line-height:1.5}
@@ -302,7 +306,7 @@ SOFTWARE.
       .settings-body{min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#c6d5cc transparent;padding:0 17px 15px}.setting-section{padding-top:17px}.setting-section+.setting-section{margin-top:11px;border-top:1px solid #e5ece8}.section-heading{margin-bottom:4px}.section-heading h3{font-size:14px;color:#1e5742;font-weight:650}.section-heading p,.section-note{font-size:14px;line-height:1.6;color:#7a887f;margin-top:4px}.section-note{padding:8px 0 3px}.field-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:9px 0;border-bottom:1px solid #edf1ef}.field-row:last-child{border:0}.input-with-unit{display:flex;align-items:center;flex:none;gap:6px}.input-with-unit>span{font-size:14px;min-width:25px;color:#74877c}input[type=number],input[type=time],select{height:35px;min-width:0;padding:5px 8px;border:1px solid #d4e0d9;border-radius:8px;background:#fafcfb;color:#2c493a;font-size:14px}input[type=number]{width:77px;font-variant-numeric:tabular-nums}input[type=time]{width:112px}select{max-width:155px}.dependent-off{opacity:.56}.dependent-off input,.dependent-off select{cursor:not-allowed}.log-box{max-height:190px;overflow:auto;margin:10px 0 3px;border:1px solid #e2eae5;border-radius:9px;background:#f7faf8;padding:8px 10px}.log-entry,.empty-log{font-size:14px;line-height:1.65;overflow-wrap:anywhere;white-space:pre-wrap;color:#60746a}.log-entry+.log-entry{margin-top:5px;padding-top:5px;border-top:1px solid #e5ece7}.log-entry time{color:#8a9990;margin-right:7px;font-variant-numeric:tabular-nums}.log-entry[data-level=warn]{color:#956b29}.log-entry[data-level=error]{color:#a04b49}.empty-log{color:#95a39a}
       footer{display:flex;gap:8px;align-items:center;justify-content:space-between;flex:none;padding:9px 17px;background:#f7faf8;border-top:1px solid #e6edeb;font-size:14px;color:#839187}.storage-warning{color:#ae7730}.toast{position:absolute;left:20px;right:20px;bottom:40px;pointer-events:none;padding:10px 13px;border-radius:10px;background:#234c3eea;color:white;box-shadow:0 3px 12px #0002;font-size:14px;text-align:center}
       @media(max-width:520px){:host{right:12px;bottom:12px}.panel{right:0;bottom:64px;max-width:calc(100vw - 24px);width:calc(100vw - 24px);height:calc(100dvh - 100px);border-radius:15px}.launcher{width:50px;height:50px;border-radius:16px}.panel-header{padding:12px 14px}.run-area{padding:10px 14px}.settings-body{padding-left:14px;padding-right:14px}.status-reason{font-size:14px}.run-actions{gap:5px}.primary,.secondary,.danger{padding:6px 5px}.setting-hint{font-size:14px}.quick-settings{gap:10px}.progress-grid strong{font-size:17px}}
-      @media(max-height:620px){.panel{height:calc(100dvh - 92px);bottom:62px;min-height:240px}.panel-header{padding-top:8px;padding-bottom:8px}.run-area{padding-top:8px;padding-bottom:8px}.progress-grid{display:none}.status-reason{display:none}.tabs{padding-top:2px}}
+      @media(max-height:620px){.panel{height:calc(100dvh - 92px);bottom:62px;min-height:240px}.panel-header{padding-top:8px;padding-bottom:8px}.mode-area{padding-top:4px;padding-bottom:4px}.mode-note{display:none}.run-area{padding-top:8px;padding-bottom:8px}.progress-grid{display:none}.status-reason{display:none}.tabs{padding-top:2px}}
       @media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;scroll-behavior:auto!important}}
     `;
 
@@ -314,6 +318,7 @@ SOFTWARE.
     const readKeys = new Set();
     let previousFocus = null;
     let settingsNoticeTimer = null;
+    let modeSwitchPending = false;
 
     function toast(message) {
       if (!shadow) return;
@@ -343,16 +348,25 @@ SOFTWARE.
 
     function syncSettings() {
       if (!shadow) return;
+      const native = settings.get('readingMode') === 'native';
+      const popupOnly = new Set(featureGroups.flatMap(group => group.items.map(item => item[0])));
       shadow.querySelectorAll('[data-setting]').forEach(input => {
         const value = settings.get(input.dataset.setting);
         if (input.type === 'checkbox') input.checked = Boolean(value);
         else input.value = String(value ?? '');
+        const unavailable = native && (popupOnly.has(input.dataset.setting) || ['autoLike', 'likeMainOnly', 'likeProbability', 'maxLikes'].includes(input.dataset.setting));
+        input.disabled = unavailable || (input.dataset.setting === 'readingMode' && modeSwitchPending);
+        input.closest('.switch-row, .field-row')?.classList.toggle('mode-unavailable', unavailable);
       });
       shadow.querySelectorAll('[data-depends]').forEach(group => {
-        const enabled = Boolean(settings.get(group.dataset.depends));
+        const enabled = Boolean(settings.get(group.dataset.depends)) && !(native && group.dataset.depends === 'autoLike');
         group.classList.toggle('dependent-off', !enabled);
         group.querySelectorAll('input,select').forEach(input => { input.disabled = !enabled; });
       });
+      shadow.querySelector('.native-scope-note').hidden = !native;
+      shadow.querySelector('.mode-note').textContent = native
+        ? '保留站点页面、时间轴和互动，控制台负责自动滚动与换帖。'
+        : '使用增强阅读弹窗，可按需调整下方功能。';
       setPanelOpen(settings.get('panelOpen'));
       updateState();
       shadow.querySelector('.storage-warning').hidden = storageAvailable;
@@ -376,8 +390,9 @@ SOFTWARE.
       const running = state.state === 'running';
       const paused = state.state === 'paused';
       const active = running || paused;
-      const hasAutomaticFeature = settings.get('autoScroll') || settings.get('autoNext') || settings.get('autoLike');
-      shadow.querySelector('[data-action="start"]').disabled = active || !settings.get('popupEnabled') || !hasAutomaticFeature;
+      const native = settings.get('readingMode') === 'native';
+      const hasAutomaticFeature = settings.get('autoScroll') || settings.get('autoNext') || (!native && settings.get('autoLike'));
+      shadow.querySelector('[data-action="start"]').disabled = active || (!native && !settings.get('popupEnabled')) || !hasAutomaticFeature || modeSwitchPending;
       const pauseButton = shadow.querySelector('[data-action="pause"]');
       pauseButton.textContent = paused ? '继续' : '暂停';
       pauseButton.disabled = !active;
@@ -391,9 +406,14 @@ SOFTWARE.
         const number = Number(state[key]);
         node.textContent = String(Number.isFinite(number) ? Math.max(0, Math.trunc(number)) : 0);
       });
+      shadow.querySelector('.read-metric-label').textContent = native ? '原站记录进度' : '已上报楼层';
+      if (native) {
+        shadow.querySelector('[data-metric="readPosts"]').textContent = '—';
+        shadow.querySelector('[data-metric="likedPosts"]').textContent = '—';
+      }
       const hint = shadow.querySelector('.start-hint');
-      if (!settings.get('popupEnabled')) hint.textContent = '先开启“阅读功能 → 标题弹窗预览”。';
-      else if (!hasAutomaticFeature) hint.textContent = '启用自动滚动、自动下一帖或自动点赞后，点击“开始”。';
+      if (!native && !settings.get('popupEnabled')) hint.textContent = '先开启“阅读功能 → 标题弹窗预览”。';
+      else if (!hasAutomaticFeature) hint.textContent = native ? '启用自动滚动或自动下一帖后，点击“开始”。' : '启用自动滚动、自动下一帖或自动点赞后，点击“开始”。';
       else if (!settings.get('autoScroll') && settings.get('autoNext')) hint.textContent = '由你手动滚动，读完后按所选范围继续下一帖。';
       else if (!settings.get('autoScroll')) hint.textContent = '由你手动滚动，本轮仅按设置尝试自动点赞。';
       else if (settings.get('autoNext')) hint.textContent = '读完当前帖子后，按所选范围继续下一帖。';
@@ -506,10 +526,27 @@ SOFTWARE.
           if (target.dataset.tab) switchTab(target.dataset.tab);
           else if (!target.disabled) void runAction(target.dataset.action);
         });
-        shadow.addEventListener('change', event => {
+        shadow.addEventListener('change', async event => {
           const input = event.target.closest?.('[data-setting]');
           if (!input) return;
           const key = input.dataset.setting;
+          if (key === 'readingMode') {
+            if (modeSwitchPending || input.value === settings.get(key)) return;
+            const next = input.value;
+            modeSwitchPending = true;
+            syncSettings();
+            try {
+              if (!api.reader?.switchMode) throw new Error('阅读器尚未就绪，请刷新后再切换。');
+              await api.reader.switchMode(next);
+              toast(next === 'native' ? '已切换为站点原生模式' : '已切换为增强弹窗模式');
+            } catch (error) {
+              if (error?.name !== 'AbortError') { log(error.message, 'warn'); toast(error.message); }
+            } finally {
+              modeSwitchPending = false;
+              syncSettings();
+            }
+            return;
+          }
           settings.set(key, input.type === 'checkbox' ? input.checked : input.value);
           // Restore normalized values even if invalid input did not change a setting.
           syncSettings();
@@ -563,6 +600,187 @@ SOFTWARE.
     return api;
   })();
 
+/* Per-post evidence shared by popup and native reading. Never infer a read prefix from a maximum floor. */
+  LDR.progress = (() => {
+    const PREFIX = 'quiet_reader_progress_v1:';
+    const MAX_TOPICS = 100, MAX_POSTS = 20000, BATCH_SIZE = 100;
+    const accounts = new Map();
+    let identity = { key: 'unverified', authenticated: false, username: '', id: null };
+    let identityReady = false, identityPromise = null, storageWarning = false;
+    const integer = (value) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
+    const abort = (signal) => { if (signal?.aborted) throw new DOMException('阅读已取消', 'AbortError'); };
+
+    async function json(url, signal) {
+      abort(signal);
+      const response = await fetch(url, { credentials: 'include', signal, headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      abort(signal);
+      return data;
+    }
+
+    async function ensureIdentity(options = {}) {
+      const signal = options?.signal;
+      abort(signal);
+      if (identityReady && !options.refresh) return { ...identity };
+      if (identityPromise) {
+        const result = await identityPromise;
+        abort(signal);
+        return { ...result };
+      }
+      identityPromise = (async () => {
+        try {
+          // Shared account lookup owns its lifetime. Closing one reader cannot poison the next reader's lookup.
+          const data = await json(`${location.origin}/session/current.json`);
+          const user = data?.current_user;
+          const username = typeof user?.username === 'string' ? user.username.trim() : '';
+          const id = integer(user?.id);
+          identity = username || id
+            ? { key: id ? `id-${id}` : `user-${username.toLowerCase()}`, authenticated: true, username, id }
+            : { key: 'anonymous', authenticated: false, username: '', id: null };
+          identityReady = true;
+        } catch (error) {
+          if (error.name === 'AbortError') throw error;
+          // A failed account lookup must never inherit another account's progress or anonymous read:true.
+          identity = { key: 'unverified', authenticated: false, username: '', id: null };
+          identityReady = false;
+          LDR.log('暂时无法确认账号，续读按本次实际阅读保守处理', 'warn');
+        }
+        return { ...identity };
+      })().finally(() => { identityPromise = null; });
+      const result = await identityPromise;
+      abort(signal);
+      return { ...result };
+    }
+
+    function account() {
+      if (accounts.has(identity.key)) return accounts.get(identity.key);
+      const result = new Map();
+      if (identity.key !== 'unverified') {
+        try {
+          const saved = JSON.parse(localStorage.getItem(PREFIX + identity.key) || 'null');
+          if (saved?.version === 1 && Array.isArray(saved.topics)) {
+            saved.topics.slice(0, MAX_TOPICS).forEach((topic) => {
+              const id = integer(topic?.id);
+              if (!id || !Array.isArray(topic.read)) return;
+              const read = new Map();
+              topic.read.slice(0, MAX_POSTS).forEach((pair) => {
+                if (Array.isArray(pair) && integer(pair[0]) && integer(pair[1])) read.set(Number(pair[0]), Number(pair[1]));
+              });
+              result.set(id, { read, known: new Map(read), updatedAt: Number(topic.updatedAt) || 0 });
+            });
+          }
+        } catch { /* Broken or unavailable storage is an empty record, not a reason to skip posts. */ }
+      }
+      accounts.set(identity.key, result);
+      return result;
+    }
+
+    function record(topicId) {
+      topicId = integer(topicId);
+      if (!topicId) throw new Error('无效的话题编号');
+      const store = account();
+      if (!store.has(topicId)) store.set(topicId, { read: new Map(), known: new Map(), updatedAt: Date.now() });
+      return store.get(topicId);
+    }
+
+    function persist() {
+      if (identity.key === 'unverified') return;
+      const topics = Array.from(account(), ([id, value]) => ({
+        id, updatedAt: value.updatedAt, read: Array.from(value.read).slice(-MAX_POSTS),
+      })).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_TOPICS);
+      try { localStorage.setItem(PREFIX + identity.key, JSON.stringify({ version: 1, topics })); }
+      catch {
+        if (!storageWarning) { storageWarning = true; LDR.log('本地进度暂时无法保存，当前页面仍会记录；重开时重新核对逐帖状态', 'warn'); }
+      }
+    }
+
+    function recordSeen(topicId, post) {
+      const id = integer(post?.id), number = integer(post?.number ?? post?.post_number);
+      if (!id || !number) return false;
+      const value = record(topicId);
+      value.known.set(id, number);
+      const changed = value.read.get(id) !== number;
+      if (changed) {
+        value.read.set(id, number); value.updatedAt = Date.now(); persist();
+        LDR.emit('progress:changed', { topicId: Number(topicId), postId: id, postNumber: number, source: 'visible' });
+      }
+      return changed;
+    }
+
+    function ingestServer(topicId, posts) {
+      const value = record(topicId);
+      let changed = false;
+      (Array.isArray(posts) ? posts : []).forEach((post) => {
+        const id = integer(post?.id), number = integer(post?.post_number);
+        if (!id || !number) return;
+        value.known.set(id, number);
+        // Anonymous serializers report read:true for every post; only authenticated per-post evidence is trusted.
+        if (identity.authenticated && post.read === true && value.read.get(id) !== number) {
+          value.read.set(id, number); changed = true;
+        }
+      });
+      if (changed) { value.updatedAt = Date.now(); persist(); }
+    }
+
+    function firstUnconfirmed(topicId, stream) {
+      const value = record(topicId);
+      for (let index = 0; index < stream.length; index++) {
+        const id = integer(stream[index]);
+        if (id && !value.read.has(id)) return { id, index, number: value.known.get(id) || null };
+      }
+      return null;
+    }
+
+    async function resolveStart(topicId, options = {}) {
+      topicId = integer(topicId);
+      if (!topicId) throw new Error('无效的话题编号');
+      const { signal } = options;
+      await ensureIdentity({ signal });
+      abort(signal);
+      const topic = options.topic || await json(`${location.origin}/t/${topicId}.json`, signal);
+      const posts = topic?.post_stream?.posts;
+      if (!Array.isArray(posts)) throw new Error('话题数据缺少帖子列表');
+      const stream = Array.from(new Set((topic.post_stream.stream || posts.map((post) => post.id)).map(integer).filter(Boolean)));
+      ingestServer(topicId, posts);
+      const value = record(topicId);
+      const limit = Math.max(0, Math.min(20, Math.floor(Number(options.maxBatches ?? 5)) || 0));
+      let candidate = firstUnconfirmed(topicId, stream), batches = 0, reason = 'first-unconfirmed';
+      while (candidate && !candidate.number && batches < limit) {
+        abort(signal);
+        const ids = stream.slice(candidate.index, candidate.index + BATCH_SIZE);
+        const query = ids.map((id) => `post_ids[]=${id}`).join('&');
+        const data = await json(`${location.origin}/t/${topicId}/posts.json?${query}`, signal);
+        if (!Array.isArray(data?.post_stream?.posts)) throw new Error('逐帖阅读状态格式异常');
+        ingestServer(topicId, data.post_stream.posts);
+        batches++;
+        const next = firstUnconfirmed(topicId, stream);
+        if (next?.id === candidate.id && !next.number) { reason = 'unresolved-post'; candidate = next; break; }
+        candidate = next;
+      }
+      abort(signal);
+      if (!candidate) {
+        const last = stream.at(-1);
+        return { topic, postNumber: value.known.get(last) || 1, postId: last || null, index: Math.max(0, stream.length - 1), complete: true, reason: 'all-confirmed' };
+      }
+      if (candidate.number) return { topic, postNumber: candidate.number, postId: candidate.id, index: candidate.index, complete: false, reason };
+      // The missing post's number is unknown. Revisit the nearest known earlier post rather than estimate index+1.
+      let floor = 1;
+      for (let index = candidate.index - 1; index >= 0; index--) {
+        if (value.known.has(stream[index])) { floor = value.known.get(stream[index]); break; }
+      }
+      reason = reason === 'unresolved-post' ? reason : 'scan-limit';
+      LDR.log(`尚有未确认的历史楼层，已保守从 #${floor} 继续；可用楼层输入框指定位置`, 'warn');
+      return { topic, postNumber: floor, postId: null, index: candidate.index, complete: false, reason };
+    }
+
+    return {
+      ensureIdentity, getIdentity: () => ({ ...identity }), recordSeen, ingestServer, firstUnconfirmed, resolveStart,
+      isRead: (topicId, postId) => record(topicId).read.has(Number(postId)),
+      resetTopic(topicId) { account().delete(Number(topicId)); persist(); },
+    };
+  })();
+
 
   const BASE = location.origin;
   const PAGE_SIZE = 20;          // 每次请求帖子数（与 Discourse 默认一致），也是 loadUp/loadDown 每次追加的数量
@@ -608,7 +826,7 @@ SOFTWARE.
       padding:8px 20px 20px;overflow-y:auto;overscroll-behavior:contain;}
 
     /* 楼层滑动跳转条（仿 L 站原生） */
-    .ldp-slider{position:absolute;top:0;right:0;bottom:0;width:22px;z-index:8;
+    .ldp-slider{position:absolute;top:0;right:0;bottom:0;width:22px;z-index:8;touch-action:none;
       display:flex;flex-direction:column;align-items:center;}
     .ldp-slider[hidden]{display:none;}
     .ldp-slider-track{position:absolute;top:8px;bottom:8px;left:50%;
@@ -619,7 +837,7 @@ SOFTWARE.
       transform:translate(-50%,-50%);cursor:grab;pointer-events:auto;
       box-shadow:0 1px 4px rgba(0,0,0,.3);transition:transform .1s;
       border:2px solid var(--secondary,#fff);color:#fff;font-size:10px;font-weight:700;
-      line-height:18px;text-align:center;white-space:nowrap;user-select:none;}
+      line-height:14px;text-align:center;white-space:nowrap;user-select:none;touch-action:none;}
     .ldp-slider-thumb:active{cursor:grabbing;transform:translate(-50%,-50%) scale(1.1);}
     .ldp-slider-tip{position:absolute;right:28px;background:var(--primary,#222);
       color:var(--secondary,#fff);font-size:12px;font-weight:600;padding:3px 8px;
@@ -1174,11 +1392,8 @@ SOFTWARE.
   }
 
   async function ensureMe(signal) {
-    if (ME_USERNAME !== null) return ME_USERNAME;
-    try {
-      const s = await fetchJSON(`${BASE}/session/current.json`, signal);
-      ME_USERNAME = (s.current_user && s.current_user.username) || '';
-    } catch (e) { if (signal?.aborted) throw e; ME_USERNAME = ''; }
+    const identity = await LDR.progress.ensureIdentity({ signal });
+    ME_USERNAME = identity.username;
     return ME_USERNAME;
   }
 
@@ -2325,6 +2540,9 @@ SOFTWARE.
   function createReadTracker(topicId, scrollRoot) {
     const contents = new Map();
     const visible = new Set();
+    const qualifiedAt = new Map();
+    const localDwell = new Map();
+    const locallyRecorded = new Set();
     const dwell = new Map();
     const reported = new Map();
     const announced = new Set();
@@ -2335,7 +2553,7 @@ SOFTWARE.
     const io = new IntersectionObserver((entries) => {
       entries.forEach((entry) => {
         if (entry.isIntersecting) visible.add(entry.target);
-        else visible.delete(entry.target);
+        else { visible.delete(entry.target); qualifiedAt.delete(entry.target); }
       });
     }, { root: scrollRoot, threshold: [0] });
 
@@ -2343,24 +2561,38 @@ SOFTWARE.
       const now = performance.now();
       const delta = Math.max(0, Math.min(1200, now - lastTick));
       lastTick = now;
-      if (stopped || !LDR.settings.get('readTracking') || document.visibilityState !== 'visible') return;
+      if (stopped || document.visibilityState !== 'visible') return;
       const root = scrollRoot.getBoundingClientRect();
       let active = false;
       visible.forEach((content) => {
-        if (!content.isConnected) { visible.delete(content); return; }
+        if (!content.isConnected) { visible.delete(content); qualifiedAt.delete(content); return; }
         const rect = content.getBoundingClientRect();
         const overlap = Math.max(0, Math.min(rect.bottom, root.bottom) - Math.max(rect.top, root.top));
         const required = Math.min(rect.height, root.height) * 0.5;
-        if (required <= 0 || overlap < required || rect.right <= root.left || rect.left >= root.right) return;
-        const pn = contents.get(content);
-        if (!pn) return;
-        dwell.set(pn, (dwell.get(pn) || 0) + delta);
-        active = true;
+        if (required <= 0 || overlap < required || rect.right <= root.left || rect.left >= root.right) {
+          qualifiedAt.delete(content); return;
+        }
+        const post = contents.get(content);
+        if (!post) return;
+        const previous = qualifiedAt.get(content);
+        qualifiedAt.set(content, now);
+        if (previous == null) return; // Never credit time before this content was observed as readable.
+        const duration = Math.max(0, Math.min(delta, now - previous));
+        const pn = post.number;
+        localDwell.set(pn, (localDwell.get(pn) || 0) + duration);
+        if (localDwell.get(pn) >= READ_THRESHOLD && !locallyRecorded.has(pn)) {
+          locallyRecorded.add(pn);
+          LDR.progress.recordSeen(topicId, post);
+        }
+        if (LDR.settings.get('readTracking')) {
+          dwell.set(pn, (dwell.get(pn) || 0) + duration);
+          active = true;
+        }
       });
       // Topic duration is elapsed visible time, not a sum of overlapping posts.
       if (active) elapsed += delta;
     };
-    const onVisibility = () => { lastTick = performance.now(); };
+    const onVisibility = () => { lastTick = performance.now(); qualifiedAt.clear(); };
     document.addEventListener('visibilitychange', onVisibility);
     const unsubscribe = LDR.on('settings:changed', ({ key, value }) => {
       if (key !== 'readTracking') return;
@@ -2408,7 +2640,7 @@ SOFTWARE.
       observe(node) {
         const content = node?.querySelector(':scope > .ldp-content');
         if (!content || contents.has(content)) return;
-        contents.set(content, Number(node.dataset.postNumber));
+        contents.set(content, { number: Number(node.dataset.postNumber), id: Number(node.dataset.postId) });
         io.observe(content);
       },
       start() {
@@ -2444,11 +2676,13 @@ SOFTWARE.
    */
   function renderNestedTree(posts, container, ctx, depth = 0) {
     if (!posts || !posts.length || ctx.signal?.aborted) return;
+    ctx.remember?.(posts);
 
     posts.forEach(post => {
-      idToPost.set(post.id, post);
-      if (ctx.postMap) ctx.postMap.set(Number(post.post_number), post);
-      const node = ctx.nodeMap.get(Number(post.post_number)) || renderPost(post, depth > 0, ctx, depth);
+      const model = ctx.postMap?.get(Number(post.post_number)) || post;
+      idToPost.set(post.id, model);
+      if (ctx.postMap) ctx.postMap.set(Number(post.post_number), model);
+      const node = ctx.nodeMap.get(Number(post.post_number)) || renderPost(model, depth > 0, ctx, depth);
       if (node.parentElement !== container) container.appendChild(node);
       ctx.tracker.observe(node);
       ctx.nodeMap.set(Number(post.post_number), node);
@@ -3409,6 +3643,7 @@ SOFTWARE.
         const actions = postNode.querySelector(':scope > .ldp-sub-actions');
         if (actions) actions.style.display = 'none';
         postNode.dataset.repliesLoaded = '1';
+        ctx.onTreeChanged?.();
         return children;
       } catch (error) {
         if (button && button.isConnected) { button.disabled = false; button.textContent = '加载失败，点击重试 ↓'; }
@@ -4034,164 +4269,136 @@ SOFTWARE.
     const tip = nav.querySelector('.ldp-slider-tip');
     const track = nav.querySelector('.ldp-slider-track');
     const modal = nav.parentElement;
-    let currentFloor = 1;
-    let totalFloors = 1;
-    let dragging = false;
-    let scrollRaf = 0;
-    let suppressClick = false;
-    let resizeHandler = null;
-    let mutationObserver = null;
-    let mutationTimer = null;
-    let geometryTimer = null;
+    const form = modal.querySelector('.ldp-floor-form');
+    const input = form.querySelector('.ldp-floor-input');
+    const status = modal.querySelector('.ldp-floor-status');
+    let currentFloor = 1, totalFloors = 1, dragging = false, pointerId = null;
+    let lastTargetFloor = 1, moved = false, startY = 0, suppressClick = false;
+    let scrollRaf = 0, mutationTimer = null, suppressTimer = null, navigationId = 0;
 
     const updateGeometry = () => {
-      const bodyRect = scrollRoot.getBoundingClientRect();
-      const modalRect = modal.getBoundingClientRect();
+      const bodyRect = scrollRoot.getBoundingClientRect(), modalRect = modal.getBoundingClientRect();
       nav.style.top = `${bodyRect.top - modalRect.top}px`;
       nav.style.bottom = `${modalRect.bottom - bodyRect.bottom}px`;
     };
-
-    const getRenderedFloors = () => Array.from(
-      scrollRoot.querySelectorAll('.ldp-post[data-post-number]')
-    ).map((node) => Number(node.dataset.postNumber))
-      .filter((floor) => Number.isFinite(floor) && floor >= 1)
-      .filter((floor, index, floors) => floors.indexOf(floor) === index)
-      .sort((a, b) => a - b);
-
     const currentFloorAt = () => {
-      if (scrollRoot.scrollTop <= 2) return 1;
-      const rootRect = scrollRoot.getBoundingClientRect();
-      const probeY = rootRect.top + Math.min(rootRect.height * 0.35, 260);
-      const heads = Array.from(scrollRoot.querySelectorAll('.ldp-post-head'))
-        .map((head) => ({
-          top: head.getBoundingClientRect().top,
-          floor: Number(head.closest('.ldp-post')?.dataset.postNumber),
-        }))
-        .filter((item) => Number.isFinite(item.floor))
-        .sort((a, b) => a.top - b.top);
-      if (!heads.length) return 1;
-      let floor = heads[0].floor;
-      heads.forEach((item) => { if (item.top <= probeY) floor = item.floor; });
+      const root = scrollRoot.getBoundingClientRect();
+      const probe = root.top + Math.min(root.height * 0.25, 160);
+      const heads = Array.from(scrollRoot.querySelectorAll('.ldp-post-head')).map((head) => ({
+        top: head.getBoundingClientRect().top, floor: Number(head.closest('.ldp-post')?.dataset.postNumber),
+      })).filter((item) => Number.isFinite(item.floor)).sort((a, b) => a.top - b.top);
+      let floor = heads[0]?.floor || 1;
+      heads.forEach((item) => { if (item.top <= probe) floor = item.floor; });
       return floor;
     };
-
-    const floorFromRatio = (ratio) => Math.max(
-      1, Math.min(totalFloors, Math.round(1 + ratio * (totalFloors - 1)))
-    );
-
-    const paint = (floor, showTip = false) => {
+    const floorFromRatio = (ratio) => Math.max(1, Math.min(totalFloors,
+      Math.round(1 + Math.max(0, Math.min(1, ratio)) * (totalFloors - 1))));
+    const paint = (floor) => {
       currentFloor = Math.max(1, Math.min(totalFloors, Number(floor) || 1));
       const ratio = totalFloors > 1 ? (currentFloor - 1) / (totalFloors - 1) : 0;
-      const trackHeight = track.offsetHeight || nav.offsetHeight;
-      const y = 8 + Math.max(0, Math.min(1, ratio)) * trackHeight;
-      thumb.style.top = `${y}px`;
-      thumb.textContent = String(currentFloor);
-      tip.textContent = `#${currentFloor}`;
-      tip.style.top = `${y}px`;
-      if (showTip) tip.classList.add('show');
+      const y = 8 + ratio * (track.offsetHeight || Math.max(0, nav.offsetHeight - 16));
+      thumb.style.top = tip.style.top = `${y}px`;
+      thumb.textContent = String(currentFloor); tip.textContent = `#${currentFloor}`;
+      thumb.setAttribute('aria-valuenow', String(currentFloor));
+      if (document.activeElement !== input) input.value = String(currentFloor);
     };
-
-    const updateThumbPosition = () => {
-      scrollRaf = 0;
-      if (dragging || nav.hidden || !LDR.settings.get('floorNavigator')) return;
-      const renderedFloors = getRenderedFloors();
-      if (!renderedFloors.length) return;
-      paint(currentFloorAt());
+    const refresh = () => {
+      scrollRaf = 0; updateGeometry();
+      if (!dragging) paint(currentFloorAt());
     };
-
-    const onScroll = () => {
-      if (!scrollRaf) scrollRaf = requestAnimationFrame(updateThumbPosition);
-    };
-
-    const navigateToFloor = (floor) => {
-      const targetFloor = floorFromRatio(Math.max(0, Math.min(1,
-        (floor - 1) / Math.max(1, totalFloors - 1))));
-      if (targetFloor === currentFloor) {
-        paint(currentFloor);
-        return;
+    const onScroll = () => { if (!scrollRaf) scrollRaf = requestAnimationFrame(refresh); };
+    const navigate = async (floor) => {
+      floor = Number(floor);
+      if (!Number.isSafeInteger(floor) || floor < 1 || floor > totalFloors) {
+        status.textContent = `请输入 1 至 ${totalFloors} 的楼层`; input.focus(); return;
       }
-      // 复用现有目标楼层逻辑：窗口加载、楼号修正、祖先链展开和高亮均由 openModal 完成。
       if (!LDR.settings.get('floorNavigator')) return;
-      Promise.resolve(onNavigate ? onNavigate(targetFloor) : openModal(topicId, targetFloor)).catch((error) => {
-        if (error.name !== 'AbortError') LDR.log(`定位失败：${error.message}`, 'error');
-      });
+      const intent = ++navigationId;
+      status.textContent = `正在定位 #${floor}…`;
+      form.setAttribute('aria-busy', 'true');
+      try {
+        const actual = await (onNavigate ? onNavigate(floor) : openModal(topicId, floor));
+        if (intent !== navigationId || !nav.isConnected) return;
+        const located = Number(actual?.postNumber ?? actual) || floor;
+        status.textContent = located === floor ? `已定位 #${located}` : `未取得 #${floor}，已定位最近可见楼层 #${located}`;
+        paint(located);
+      } catch (error) {
+        if (intent === navigationId && error.name !== 'AbortError') {
+          status.textContent = error.message; LDR.log(`定位失败：${error.message}`, 'error');
+        }
+      } finally { if (intent === navigationId) form.removeAttribute('aria-busy'); }
     };
-
-    let lastTargetFloor = 1;
-    const onPointerMove = (event) => {
-      if (!dragging) return;
+    form.addEventListener('submit', (event) => { event.preventDefault(); navigate(input.value); });
+    form.querySelector('.ldp-floor-start').addEventListener('click', () => navigate(1));
+    const onMove = (event) => {
+      if (!dragging || event.pointerId !== pointerId) return;
       event.preventDefault();
+      moved ||= Math.abs(event.clientY - startY) > 3;
       const rect = track.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-      lastTargetFloor = floorFromRatio(ratio);
-      const y = 8 + ratio * rect.height;
-      thumb.style.top = `${y}px`;
-      thumb.textContent = String(lastTargetFloor);
-      tip.textContent = `#${lastTargetFloor}`;
-      tip.style.top = `${y}px`;
-      tip.classList.add('show');
+      if (rect.height <= 0) return;
+      lastTargetFloor = floorFromRatio((event.clientY - rect.top) / rect.height);
+      const ratio = totalFloors > 1 ? (lastTargetFloor - 1) / (totalFloors - 1) : 0;
+      thumb.style.top = tip.style.top = `${8 + ratio * rect.height}px`;
+      thumb.textContent = String(lastTargetFloor); tip.textContent = `#${lastTargetFloor}`;
     };
-
-    const onPointerUp = () => {
-      if (!dragging) return;
-      dragging = false;
-      suppressClick = true;
-      thumb.style.cursor = 'grab';
-      tip.classList.remove('show');
-      document.removeEventListener('pointermove', onPointerMove);
-      document.removeEventListener('pointerup', onPointerUp);
-      navigateToFloor(lastTargetFloor);
+    const endDrag = (event, cancelled = false) => {
+      if (!dragging || (event.pointerId != null && event.pointerId !== pointerId)) return;
+      dragging = false; tip.classList.remove('show'); thumb.style.cursor = 'grab';
+      document.removeEventListener('pointermove', onMove);
+      document.removeEventListener('pointerup', onUp);
+      document.removeEventListener('pointercancel', onCancel);
+      try { if (thumb.hasPointerCapture?.(pointerId)) thumb.releasePointerCapture(pointerId); } catch { /* Already released. */ }
+      pointerId = null;
+      if (!cancelled && moved) {
+        // Suppress only the synthetic click belonging to this gesture, never the next independent click.
+        suppressClick = true;
+        clearTimeout(suppressTimer); suppressTimer = setTimeout(() => { suppressClick = false; }, 0);
+        navigate(lastTargetFloor);
+      } else refresh();
     };
-
+    const onUp = (event) => endDrag(event);
+    const onCancel = (event) => endDrag(event, true);
     thumb.addEventListener('pointerdown', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      dragging = true;
-      lastTargetFloor = currentFloor;
-      thumb.style.cursor = 'grabbing';
-      tip.classList.add('show');
-      document.addEventListener('pointermove', onPointerMove);
-      document.addEventListener('pointerup', onPointerUp);
+      if (event.button !== 0 || !LDR.settings.get('floorNavigator')) return;
+      event.preventDefault(); event.stopPropagation();
+      dragging = true; moved = false; pointerId = event.pointerId; startY = event.clientY;
+      lastTargetFloor = currentFloor; thumb.style.cursor = 'grabbing'; tip.classList.add('show');
+      try { thumb.setPointerCapture?.(pointerId); } catch { /* Document listeners still finish the gesture. */ }
+      document.addEventListener('pointermove', onMove, { passive: false });
+      document.addEventListener('pointerup', onUp);
+      document.addEventListener('pointercancel', onCancel);
     });
-
     nav.addEventListener('click', (event) => {
-      if (suppressClick) { suppressClick = false; return; }
-      if (event.target === thumb) return;
+      if (suppressClick) { event.preventDefault(); return; }
+      if (event.target === thumb || thumb.contains(event.target)) { input.focus(); input.select(); return; }
       const rect = track.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-      navigateToFloor(floorFromRatio(ratio));
+      if (rect.height > 0) navigate(floorFromRatio((event.clientY - rect.top) / rect.height));
     });
-
+    thumb.addEventListener('keydown', (event) => {
+      const offsets = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1, PageUp: -10, PageDown: 10 };
+      const target = event.key === 'Home' ? 1 : event.key === 'End' ? totalFloors
+        : Object.hasOwn(offsets, event.key) ? currentFloor + offsets[event.key] : null;
+      if (target == null) return;
+      event.preventDefault(); event.stopPropagation(); navigate(Math.max(1, Math.min(totalFloors, target)));
+    });
     scrollRoot.addEventListener('scroll', onScroll, { passive: true });
-    mutationObserver = new MutationObserver(() => {
-      clearTimeout(mutationTimer);
-      mutationTimer = setTimeout(() => {
-        updateGeometry();
-        updateThumbPosition();
-      }, 100);
+    const mutations = new MutationObserver(() => {
+      clearTimeout(mutationTimer); mutationTimer = setTimeout(refresh, 80);
     });
-    mutationObserver.observe(scrollRoot, { childList: true, subtree: true });
-    resizeHandler = updateGeometry;
-    window.addEventListener('resize', resizeHandler);
+    mutations.observe(scrollRoot, { childList: true, subtree: true });
+    window.addEventListener('resize', refresh);
     updateGeometry();
-    geometryTimer = setTimeout(updateGeometry, 100);
-
     return {
       setTotal(total, initialFloor = 1) {
-        totalFloors = Math.max(1, Number(total) || 1);
-        nav.hidden = totalFloors <= 1;
-        paint(initialFloor);
+        totalFloors = Math.max(1, Number(total) || 1); nav.hidden = totalFloors <= 1;
+        input.max = String(totalFloors); thumb.setAttribute('aria-valuemax', String(totalFloors)); paint(initialFloor);
       },
-      refresh: updateGeometry,
+      getCurrentFloor: currentFloorAt, refresh, navigate,
       destroy() {
-        scrollRoot.removeEventListener('scroll', onScroll);
+        navigationId++; endDrag({ pointerId }, true);
+        scrollRoot.removeEventListener('scroll', onScroll); window.removeEventListener('resize', refresh);
         if (scrollRaf) cancelAnimationFrame(scrollRaf);
-        if (resizeHandler) window.removeEventListener('resize', resizeHandler);
-        if (mutationObserver) mutationObserver.disconnect();
-        clearTimeout(mutationTimer);
-        clearTimeout(geometryTimer);
-        document.removeEventListener('pointermove', onPointerMove);
-        document.removeEventListener('pointerup', onPointerUp);
+        clearTimeout(mutationTimer); clearTimeout(suppressTimer); mutations.disconnect();
       },
     };
   }
@@ -4250,7 +4457,7 @@ SOFTWARE.
     showBoost: '.ldp-boosts-list, .ldp-boost-input-wrap, .ldp-boost-btn, .ldp-f-boost',
     showBookmark: '.ldp-f-bookmark',
     showPolls: '.ldp-poll',
-    floorNavigator: '.ldp-slider',
+    floorNavigator: '.ldp-slider, .ldp-floor-form, .ldp-floor-status',
     stickyToolbar: '.ldp-footer',
   };
   const featureStyle = document.createElement('style');
@@ -4263,6 +4470,17 @@ SOFTWARE.
     .ldp-overlay.qr-off-stickyToolbar .ldp-topic > .ldp-post > .ldp-actions { display:flex; }
     .ldp-pagination-error { margin:12px; padding:12px; border:1px solid #d88; border-radius:8px; }
     .ldp-pagination-error button { cursor:pointer; margin-left:12px; }
+    .ldp-floor-form { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:8px; font-size:12px; }
+    .ldp-floor-input { box-sizing:border-box; width:74px; min-width:0; padding:4px 5px; color:inherit; background:var(--secondary,#fff); border:1px solid var(--primary-low,#ccc); border-radius:5px; }
+    .ldp-floor-form button, .ldp-load-previous, .ldp-tree-fill { padding:4px 9px; border:1px solid var(--primary-low,#ccc); background:var(--secondary,#fff); color:inherit; border-radius:5px; cursor:pointer; }
+    .ldp-floor-status { min-height:0; font-size:12px; color:var(--primary-medium,#666); }
+    .ldp-window-boundary { padding:12px 0; border-bottom:1px dashed var(--primary-low,#ccc); }
+    .ldp-window-boundary[hidden] { display:none; }
+    .ldp-window-caption { display:block; margin-top:4px; font-size:12px; opacity:.75; }
+    .ldp-tree-gap { margin:8px 0; padding:10px; border:1px solid var(--primary-low,#ccc); border-radius:6px; font-size:13px; }
+    .ldp-tree-gap[hidden] { display:none; }
+    .ldp-tree-fill { margin-left:8px; }
+    .ldp-layout-notice { margin:8px 0; padding:9px; background:var(--primary-very-low,#f5f5f5); font-size:13px; }
   `;
   document.head.appendChild(featureStyle);
 
@@ -4306,7 +4524,7 @@ SOFTWARE.
       showReactions: '.ldp-like, .ldp-f-like, .ldp-reaction, .ldp-reaction-opt, .ldp-reaction-panel',
       showReply: '.ldp-replybtn, .ldp-f-reply, .ldp-replybox',
       showBoost: '.ldp-boost-input-wrap, .ldp-boost-btn, .ldp-f-boost, .ldp-boost-del',
-      showBookmark: '.ldp-f-bookmark', showPolls: '.ldp-poll', floorNavigator: '.ldp-slider',
+      showBookmark: '.ldp-f-bookmark', showPolls: '.ldp-poll', floorNavigator: '.ldp-slider, .ldp-floor-form',
     };
     const gate = (event) => {
       const target = event.target instanceof Element ? event.target : event.target?.parentElement;
@@ -4329,10 +4547,9 @@ SOFTWARE.
     topicId = Number(topicId);
     if (!Number.isSafeInteger(topicId) || topicId < 1) throw new Error('无效的话题编号');
     if (!LDR.settings.get('popupEnabled')) throw new Error('请先启用弹窗阅读');
+    if (options.signal?.aborted) throw new DOMException('阅读已取消', 'AbortError');
     if (CURRENT_SESSION && !CURRENT_SESSION.closed) {
-      const hasDraft = Array.from(CURRENT_SESSION.overlay.querySelectorAll('.ldp-replybox textarea, .ldp-boost-input'))
-        .some((input) => input.value.trim() || input.classList.contains('uploading'));
-      if (hasDraft) throw new Error('当前弹窗有未发送的内容，请先发送或清空后再打开其他话题');
+      if (CURRENT_SESSION.hasDrafts()) throw new Error('当前弹窗有未发送的内容，请先发送或清空后再打开其他话题');
       CURRENT_SESSION.close(options.automatic ? 'next' : 'replace');
     }
     const abortController = new AbortController();
@@ -4346,15 +4563,27 @@ SOFTWARE.
             <h2 class="ldp-title"><span class="ldp-sk ldp-sk-title"></span></h2>
             <div class="ldp-topic-tags" hidden></div>
             <div class="ldp-meta"><span class="ldp-sk ldp-sk-meta"></span></div>
+            <form class="ldp-floor-form">
+              <label>楼层 <input class="ldp-floor-input" type="number" min="1" step="1" value="1" aria-label="跳转楼层"></label>
+              <button class="ldp-floor-go" type="submit">跳转</button>
+              <button class="ldp-floor-start" type="button">从首楼</button>
+            </form>
+            <div class="ldp-floor-status" role="status" aria-live="polite"></div>
           </div>
           <div class="ldp-head-btns">
             <button class="ldp-close" title="关闭">×</button>
           </div>
         </div>
         <div class="ldp-body">
+          <div class="ldp-layout-notice" role="status" hidden></div>
           <div class="ldp-topic"></div>
           <div class="ldp-comments-header">评论<span class="ldp-comments-count"></span></div>
           <div class="ldp-load-up-tip"><span class="ldp-tip-icon">⌛</span>正在向上加载…</div>
+          <div class="ldp-window-boundary" hidden>
+            <button class="ldp-load-previous" type="button">加载较早楼层</button>
+            <span class="ldp-window-caption"></span>
+          </div>
+          <div class="ldp-tree-gap" hidden><span class="ldp-tree-gap-text"></span><button class="ldp-tree-fill" type="button">按楼层补齐</button></div>
           <div class="ldp-up-sentinel"></div>
           <div class="ldp-comments"><div class="ldp-comments-empty">暂无评论</div></div>
           <div class="ldp-loading-tip"><span class="ldp-tip-icon">⌛</span>正在加载评论…</div>
@@ -4383,7 +4612,7 @@ SOFTWARE.
         </div>
         <div class="ldp-slider" hidden>
           <div class="ldp-slider-track"></div>
-          <div class="ldp-slider-thumb" title="拖动跳转楼层">1</div>
+          <button type="button" class="ldp-slider-thumb" role="slider" aria-label="楼层导航" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" title="拖动跳转；点击输入楼层">1</button>
           <div class="ldp-slider-tip">#1</div>
         </div>
       </div>`;
@@ -4402,6 +4631,8 @@ SOFTWARE.
     const mask = overlay.querySelector('.ldp-loadmask');
     const downTip = overlay.querySelector('.ldp-load-down-tip');
     const upTip = overlay.querySelector('.ldp-load-up-tip');
+    const boundary = overlay.querySelector('.ldp-window-boundary');
+    const treeGap = overlay.querySelector('.ldp-tree-gap');
     const tracker = createReadTracker(topicId, body);
     const postCache = new Map();
     let stream = [], downCursor = 0, upCursor = 0, rootsPage = 0;
@@ -4413,12 +4644,23 @@ SOFTWARE.
       topicId, op:null, topicEl, commentsEl, countEl, emptyEl, scrollRoot:body,
       nodeMap:new Map(), postMap:new Map(), childLoads:new Map(), tracker,
       totalComments:0, footerReplyCountEl:overlay.querySelector('.ldp-f-reply-count'),
-      validReactions:null, signal, streamMode:true,
+      validReactions:null, signal, streamMode:true, remember, onTreeChanged:updateBottom,
       assertActive() { if (signal.aborted || CURRENT_SESSION !== session) throw new DOMException('阅读已关闭', 'AbortError'); },
     };
     const session = {
       id:`reader-${Date.now()}-${++SESSION_COUNTER}`, topicId, overlay, body, signal,
-      automatic:!!options.automatic, closed:false, ready:false,
+      automatic:!!options.automatic, mode:'popup', closed:false, ready:false,
+      capabilities:{ autoLike:true, managedPagination:true, customTracking:true },
+      hasDrafts() {
+        return Array.from(overlay.querySelectorAll('.ldp-replybox textarea, .ldp-boost-input'))
+          .some((input) => input.value.trim() || input.classList.contains('uploading'))
+          || !!overlay.querySelector('.ldp-replybox .uploading, .ldp-replybox [aria-busy="true"]');
+      },
+      getCurrentFloor:() => floorNavigator?.getCurrentFloor() || 1,
+      getViewportRect:() => body.getBoundingClientRect(),
+      getScrollState:() => ({ nearBottom:body.scrollTop + body.clientHeight >= body.scrollHeight - 140,
+        atBottom:body.scrollTop + body.clientHeight >= body.scrollHeight - 8 }),
+      scrollBy(distance) { ctx.assertActive(); body.scrollTop += Number(distance) || 0; },
       getPosts() {
         return Array.from(body.querySelectorAll('.ldp-post[data-post-number]')).map((node) => ({
           number:Number(node.dataset.postNumber), id:Number(node.dataset.postId), node,
@@ -4474,9 +4716,24 @@ SOFTWARE.
     };
     CURRENT_SESSION = session;
     idToPost.clear();
-    const unsubscribe = LDR.on('settings:changed', ({ key, value }) => {
+    const unsubscribe = LDR.on('settings:changed', ({ key, value, previous }) => {
       if (session.closed) return;
       if (key === 'popupEnabled' && !value) LDR.automation?.stop('已关闭弹窗阅读');
+      if (key === 'nestedReplies' && !value && session.ready && mode === 'nested') {
+        if (session.hasDrafts()) {
+          LDR.settings.set(key, previous);
+          LDR.log('当前弹窗有未发送的内容，请先发送或清空后再切换楼层排版', 'warn');
+          return;
+        }
+        switchToStream(0, 1).catch((error) => {
+          if (error.name !== 'AbortError') {
+            LDR.settings.set(key, previous);
+            LDR.log(`楼层排版切换失败：${error.message}`, 'error');
+          }
+        });
+      }
+      if (key === 'nestedReplies' && value && session.ready && mode === 'stream')
+        LDR.log('楼中楼排版将在下次从首楼打开话题时使用；当前顺序保留以免改变阅读位置');
       if (Object.hasOwn(READER_FEATURE_SELECTORS, key) || ['nestedReplies','spoilerProtection','mathRendering','videoPlayer','imageLightbox','userCards'].includes(key)) {
         applyReaderSettings(overlay, key);
         floorNavigator?.refresh();
@@ -4485,6 +4742,11 @@ SOFTWARE.
     bindFeatureGates(overlay, signal);
     applyReaderSettings(overlay);
     overlay.ldpClose = session.close;
+    options.signal?.addEventListener('abort', () => { if (!session.ready) session.close('cancelled'); }, { signal, once:true });
+    boundary.querySelector('.ldp-load-previous').addEventListener('click', () => loadPrevious().catch(() => {}), { signal });
+    treeGap.querySelector('.ldp-tree-fill').addEventListener('click', () => {
+      switchToStream(0, 1).catch((error) => { if (error.name !== 'AbortError') LDR.log(error.message, 'error'); });
+    }, { signal });
     overlay.querySelector('.ldp-close').addEventListener('click', () => session.close('user'), { signal });
     overlay.addEventListener('click', (event) => { if (event.target === overlay) session.close('user'); }, { signal });
     document.addEventListener('keydown', (event) => {
@@ -4495,9 +4757,12 @@ SOFTWARE.
     LDR.emit('reader:opened', { session });
 
     function remember(posts) {
+      LDR.progress.ingestServer(topicId, posts);
       (posts || []).forEach((post) => {
         if (!post || !Number(post.id) || !Number(post.post_number)) return;
-        postCache.set(Number(post.id), post);
+        const existing = ctx.postMap.get(Number(post.post_number));
+        // Keep the live interaction model paired with its cached node (votes, likes and editor state).
+        postCache.set(Number(post.id), existing?.id === post.id ? existing : post);
       });
     }
     async function fetchPosts(ids) {
@@ -4510,29 +4775,119 @@ SOFTWARE.
         if (!Array.isArray(data.post_stream?.posts)) throw new Error('帖子分页数据格式异常');
         remember(data.post_stream.posts);
       }
-      return ids.map((id) => postCache.get(id)).filter(Boolean);
+      const posts = ids.map((id) => postCache.get(id));
+      if (posts.some((post) => !post)) throw new Error('部分楼层暂未取得，已保留当前位置，请重试');
+      return posts;
     }
     function renderStream(posts) {
       ctx.assertActive();
       posts.slice().sort((a,b) => a.post_number - b.post_number).forEach((post) => {
+        post = ctx.postMap.get(Number(post.post_number)) || post;
         ctx.postMap.set(Number(post.post_number), post);
         idToPost.set(Number(post.id), post);
-        if (ctx.nodeMap.has(Number(post.post_number))) return;
-        const node = renderPost(post, false, ctx, 0);
+        const node = ctx.nodeMap.get(Number(post.post_number)) || renderPost(post, false, ctx, 0);
         const container = post.post_number === 1 ? topicEl : commentsEl;
         const before = Array.from(container.children).find((item) => Number(item.dataset.postNumber) > post.post_number);
-        container.insertBefore(node, before || null);
+        if (node.parentElement !== container || before) container.insertBefore(node, before || null);
+        if (mode === 'stream') {
+          const actions = node.querySelector(':scope > .ldp-sub-actions');
+          if (actions) actions.style.display = 'none';
+        }
         ctx.nodeMap.set(Number(post.post_number), node);
         tracker.observe(node);
       });
       updateCommentsHeader(ctx);
     }
     function updateBottom() {
+      updateWindowBoundary();
+      const missing = mode === 'nested' && !moreRoots ? missingTreeIds() : [];
+      treeGap.hidden = !missing.length;
+      if (missing.length) treeGap.querySelector('.ldp-tree-gap-text').textContent =
+        `还有 ${missing.length} 个标准楼层未在当前树形内容中显示，可展开回复或按楼层补齐。`;
       let tip = body.querySelector('.ldp-bottom-tip');
       const hasMore = mode === 'nested' ? moreRoots : downCursor < stream.length;
       if (hasMore) { tip?.remove(); return; }
       if (!tip) { tip = document.createElement('div'); tip.className = 'ldp-bottom-tip'; body.appendChild(tip); }
       tip.textContent = mode === 'nested' ? '顶层评论已加载完毕；楼中楼可按需展开' : '已加载全部评论';
+    }
+    function missingTreeIds() {
+      const rendered = new Set(session.getPosts().map((post) => post.id));
+      return stream.filter((id) => !rendered.has(id));
+    }
+    function updateWindowBoundary() {
+      boundary.hidden = mode !== 'stream' || upCursor <= 1;
+      if (boundary.hidden) { delete boundary.dataset.fromPostNumber; return; }
+      const first = postCache.get(stream[upCursor]);
+      boundary.dataset.fromPostNumber = String(first?.post_number || '');
+      boundary.querySelector('.ldp-window-caption').textContent =
+        `当前评论从 #${first?.post_number || '?'} 开始；首楼与此处之间仍有较早楼层，可向上滚动或点击加载。`;
+    }
+    function positionAt(number) {
+      const node = ctx.nodeMap.get(Number(number));
+      if (!node?.isConnected) throw new Error(`楼层 #${number} 暂未显示，请重试`);
+      body.scrollTop += node.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
+      node.classList.add('ldp-flash');
+      floorNavigator?.refresh();
+      return Number(number);
+    }
+    async function activateStreamWindow(start, targetNumber) {
+      if (session.hasDrafts()) throw new Error('当前弹窗有未发送的内容，请先发送或清空后再跳转或切换排版');
+      start = Math.max(0, Math.min(Math.floor(start), Math.max(0, stream.length - 1)));
+      const end = Math.min(stream.length, start + PAGE_SIZE);
+      const posts = await fetchPosts(stream.slice(start, end));
+      ctx.assertActive();
+      if (session.hasDrafts()) throw new Error('当前弹窗有未发送的内容，已保留原来的阅读位置');
+      // A cached node may carry poll selections or other interaction state. Detach it without
+      // destroying it, and expose only one contiguous slice of the authoritative stream.
+      ctx.nodeMap.forEach((node, number) => { if (number !== 1) node.remove(); });
+      mode = 'stream'; ctx.streamMode = true; overlay.dataset.stream = 'true';
+      ctx.nodeMap.get(1)?.querySelector(':scope > .ldp-sub-actions')?.style.setProperty('display', 'none');
+      upCursor = start; downCursor = end;
+      renderStream(posts);
+      applyReaderSettings(overlay); updateBottom(); clearLoadError();
+      return positionAt(targetNumber || posts[0]?.post_number || 1);
+    }
+    function queueNavigation(operation) {
+      const previousNavigation = navigationPromise;
+      const pendingReads = [downPromise, upPromise, expandPromise, ...ctx.childLoads.values()].filter(Boolean);
+      const work = (async () => {
+        if (previousNavigation) await previousNavigation.catch(() => {});
+        if (pendingReads.length) await Promise.allSettled(pendingReads);
+        ctx.assertActive();
+        return operation();
+      })();
+      const tracked = work.finally(() => { if (navigationPromise === tracked) navigationPromise = null; });
+      navigationPromise = tracked;
+      return tracked;
+    }
+    function switchToStream(start, targetNumber) {
+      return queueNavigation(() => activateStreamWindow(start, targetNumber));
+    }
+    async function locateFloor(floor) {
+      let post = Array.from(postCache.values()).find((item) => Number(item.post_number) === floor);
+      if (!post) {
+        const anchor = await fetchJSON(`${BASE}/t/${topicId}.json?post_number=${floor}`, signal);
+        ctx.assertActive();
+        remember(anchor.post_stream?.posts);
+        post = (anchor.post_stream?.posts || []).find((item) => Number(item.post_number) === floor);
+      }
+      let index = post ? stream.indexOf(Number(post.id)) : -1;
+      if (index >= 0) return { index, postNumber:Number(post.post_number) };
+      // A near-post response is only a partial window. Verify against actual stream IDs before
+      // deciding that a requested number is absent; never choose the closest item in that window.
+      let low = 0, high = stream.length - 1, successor = null, predecessor = null;
+      while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        const candidate = (await fetchPosts([stream[middle]]))[0];
+        ctx.assertActive();
+        const number = Number(candidate.post_number);
+        if (number === floor) return { index:middle, postNumber:number };
+        if (number < floor) { predecessor = { index:middle, postNumber:number }; low = middle + 1; }
+        else { successor = { index:middle, postNumber:number }; high = middle - 1; }
+      }
+      const nearest = successor || predecessor;
+      if (!nearest) throw new Error('未取得可用楼层，请重试');
+      return nearest;
     }
     function showLoadError(error, retry) {
       if (error.name === 'AbortError' || session.closed) return;
@@ -4586,7 +4941,7 @@ SOFTWARE.
         const posts = await fetchPosts(stream.slice(start, upCursor));
         ctx.assertActive(); renderStream(posts); upCursor = start;
         body.scrollTop = oldTop + body.scrollHeight - oldHeight;
-        clearLoadError();
+        clearLoadError(); updateBottom();
       })().catch((error) => { showLoadError(error, loadPrevious); throw error; })
         .finally(() => { upPromise = null; upTip.classList.remove('show'); });
       return upPromise;
@@ -4596,9 +4951,9 @@ SOFTWARE.
       if (expandPromise) return expandPromise;
       if (session.closed) return Promise.reject(new DOMException('阅读已关闭', 'AbortError'));
       if (mode !== 'nested' || loadingInitial) return Promise.resolve();
-      const branches = Array.from(ctx.nodeMap.values()).filter((node) => node.dataset.repliesLoaded !== '1' &&
+      const branches = Array.from(ctx.nodeMap.values()).filter((node) => node.isConnected && node.dataset.repliesLoaded !== '1' &&
         node.querySelector(':scope > .ldp-sub-actions')?.style.display === 'block');
-      if (!branches.length) return Promise.resolve();
+      if (!branches.length && !missingTreeIds().length) return Promise.resolve();
       const previousNodes = new Set(ctx.nodeMap.values());
       const previousAnchorStyle = body.style.overflowAnchor;
       body.style.overflowAnchor = 'none';
@@ -4616,7 +4971,16 @@ SOFTWARE.
           // actual content before it can conclude that this topic's bottom has been reached.
           if (contentTop < rootTop + 12) body.scrollTop += contentTop - rootTop - 12;
         }
-        clearLoadError();
+        const missing = missingTreeIds();
+        const pendingBranch = Array.from(ctx.nodeMap.values()).some((node) => node.isConnected &&
+          node.dataset.repliesLoaded !== '1' && node.querySelector(':scope > .ldp-sub-actions')?.style.display === 'block');
+        if (!moreRoots && missing.length && !pendingBranch) {
+          const index = stream.indexOf(missing[0]);
+          const post = (await fetchPosts([missing[0]]))[0];
+          await activateStreamWindow(index, post.post_number);
+          showLayoutNotice(`树形内容仍有未显示的楼层，已从 #${post.post_number} 按楼层顺序补齐。`);
+        }
+        clearLoadError(); updateBottom();
       })().catch((error) => { showLoadError(error, expandReplies); throw error; }).finally(() => {
         body.style.overflowAnchor = previousAnchorStyle;
         expandPromise = null;
@@ -4624,40 +4988,19 @@ SOFTWARE.
       return expandPromise;
     }
     function navigateFloor(floor) {
-      const previousNavigation = navigationPromise;
-      const pendingReads = [downPromise, upPromise, expandPromise, ...ctx.childLoads.values()].filter(Boolean);
-      const work = (async () => {
-        if (previousNavigation) await previousNavigation.catch(() => {});
-        if (pendingReads.length) await Promise.allSettled(pendingReads);
-        ctx.assertActive();
-        let node = ctx.nodeMap.get(Number(floor));
-        if (!node) {
-          const anchor = await fetchJSON(`${BASE}/t/${topicId}.json?post_number=${Number(floor)}`, signal);
-          ctx.assertActive();
-          remember(anchor.post_stream?.posts);
-          if (Array.isArray(anchor.post_stream?.stream)) stream = anchor.post_stream.stream.map(Number);
-          // Move existing nodes rather than reconstructing them, preserving drafts and vote choices.
-          mode = 'stream'; ctx.streamMode = true; overlay.dataset.stream = 'true';
-          Array.from(ctx.nodeMap.entries()).sort((a,b) => a[0]-b[0]).forEach(([number, item]) => {
-            (number === 1 ? topicEl : commentsEl).appendChild(item);
-            item.querySelector(':scope > .ldp-sub-actions').style.display = 'none';
-          });
-          renderStream(anchor.post_stream?.posts || []);
-          const indices = (anchor.post_stream?.posts || []).map((post) => stream.indexOf(Number(post.id))).filter((index) => index >= 0);
-          if (indices.length) { upCursor = Math.min(...indices); downCursor = Math.max(...indices) + 1; }
-          node = ctx.nodeMap.get(resolveTargetPostNumber(Number(floor), anchor.post_stream?.posts || []));
-          applyReaderSettings(overlay); updateBottom();
-        }
-        if (node) {
-          body.scrollTop += node.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
-          node.classList.add('ldp-flash');
-        }
-      })();
-      const tracked = work.finally(() => {
-        if (navigationPromise === tracked) navigationPromise = null;
+      floor = Number(floor);
+      return queueNavigation(async () => {
+        const node = ctx.nodeMap.get(floor);
+        if (node?.isConnected && !(floor === 1 && mode === 'stream' && upCursor > 1)) return positionAt(floor);
+        if (session.hasDrafts()) throw new Error('当前弹窗有未发送的内容，请先发送或清空后再跳转');
+        const target = await locateFloor(floor);
+        return activateStreamWindow(Math.max(0, target.index - 5), target.postNumber);
       });
-      navigationPromise = tracked;
-      return tracked;
+    }
+    function showLayoutNotice(message) {
+      const notice = overlay.querySelector('.ldp-layout-notice');
+      notice.textContent = message; notice.hidden = false;
+      LDR.log(message, 'warn');
     }
 
     try {
@@ -4671,9 +5014,11 @@ SOFTWARE.
       stream = Array.isArray(topicData.post_stream.stream) ? [...new Set(topicData.post_stream.stream.map(Number))] : topicData.post_stream.posts.map((post) => Number(post.id));
       totalPosts = Math.max(Number(topicData.posts_count) || 0, stream.length);
       let target = Number(targetPostNumber) || 1;
-      const lastRead = Number(topicData.last_read_post_number) || 0;
-      if (!targetPostNumber && LDR.settings.get('resumeReading') && lastRead > 0 && lastRead < Number(topicData.highest_post_number || totalPosts)) target = lastRead + 1;
-      let nested = null, anchor = topicData;
+      if (!targetPostNumber && LDR.settings.get('resumeReading')) {
+        const progress = await LDR.progress.resolveStart(topicId, { topic:topicData, signal });
+        ctx.assertActive(); target = progress.postNumber;
+      }
+      let nested = null;
       if (!session.automatic && LDR.settings.get('nestedReplies') && target <= 1) {
         try {
           const response = await fetchNestedTree(topicId, 0, signal);
@@ -4685,11 +5030,6 @@ SOFTWARE.
           LDR.log('树形视图暂不可用，已使用标准楼层顺序', 'warn');
         }
       }
-      if (target > 1) {
-        anchor = await fetchJSON(`${BASE}/t/${topicId}.json?post_number=${target}`, signal);
-        ctx.assertActive(); remember(anchor.post_stream?.posts);
-        if (Array.isArray(anchor.post_stream?.stream)) stream = [...new Set(anchor.post_stream.stream.map(Number))];
-      }
       let opPost = nested?.op_post || Array.from(postCache.values()).find((post) => post.post_number === 1);
       if (!opPost && stream.length) opPost = (await fetchPosts([stream[0]])).find((post) => post.post_number === 1);
       ctx.assertActive();
@@ -4700,23 +5040,27 @@ SOFTWARE.
       overlay.querySelector('.ldp-title').textContent = topicData.title || nested?.topic?.title || `话题 #${topicId}`;
       overlay.querySelector('.ldp-meta').textContent = `${totalPosts} 帖 · 楼主 @${ctx.op || '?'}`;
       renderTopicTaxonomy(overlay, topicData);
+      remember([opPost]);
       renderStream([opPost]);
       if (nested) {
         mode = 'nested'; ctx.streamMode = false; overlay.dataset.stream = 'false';
         moreRoots = !!nested.has_more_roots; rootsPage = Number(nested.page) || 0;
+        const opNode = ctx.nodeMap.get(1);
+        renderNestedTree(opPost.children, opNode.querySelector(':scope > .ldp-children'), ctx, 1);
+        const remaining = Number(opPost.direct_reply_count || 0) - (opPost.children?.length || 0);
+        if (remaining > 0) renderLoadMoreButton(opPost, opNode, remaining, 0);
         renderNestedTree(nested.roots, commentsEl, ctx, 0);
-      } else {
-        mode = 'stream'; ctx.streamMode = true; overlay.dataset.stream = 'true';
-        let start = 0;
-        if (target > 1) {
-          const requested = resolveTargetPostNumber(target, anchor.post_stream?.posts || []);
-          const targetPost = (anchor.post_stream?.posts || []).find((post) => post.post_number === requested);
-          const targetIndex = targetPost ? stream.indexOf(Number(targetPost.id)) : -1;
-          if (targetIndex >= 0) start = targetIndex;
+        const firstReply = stream.find((id) => postCache.get(id)?.post_number > 1);
+        if (!moreRoots && firstReply && !session.getPosts().some((post) => post.id === firstReply)) {
+          const number = postCache.get(firstReply).post_number;
+          await activateStreamWindow(0, 1);
+          showLayoutNotice(`树形内容未包含较早的 #${number}，本帖已按楼层顺序补齐；楼中楼偏好仍保留。`);
+          body.scrollTop = 0;
         }
-        upCursor = start;
-        downCursor = Math.min(stream.length, start + PAGE_SIZE);
-        renderStream(await fetchPosts(stream.slice(start, downCursor)));
+      } else {
+        const located = target > 1 ? await locateFloor(target) : { index:0, postNumber:1 };
+        target = located.postNumber;
+        await activateStreamWindow(located.index, target);
       }
       ctx.assertActive();
       updateCommentsHeader(ctx);
@@ -4742,16 +5086,17 @@ SOFTWARE.
       overlay.querySelector('.ldp-footer').hidden = false;
       floorNavigator.setTotal(topicData.highest_post_number || totalPosts || 1, target);
       mask.remove(); applyReaderSettings(overlay); updateBottom();
-      if (target > 1) {
-        const targetNode = ctx.nodeMap.get(resolveTargetPostNumber(target, Array.from(ctx.postMap.values())));
-        if (targetNode) body.scrollTop += targetNode.getBoundingClientRect().top - body.getBoundingClientRect().top - 12;
-      }
+      if (target > 1) positionAt(target);
       loadingInitial = false; session.ready = true;
       tracker.start(); floorNavigator.refresh();
+      let lastScrollTop = body.scrollTop;
       const checkEdges = () => {
         if (!session.ready || signal.aborted || failed) return;
         if (body.scrollHeight - body.scrollTop - body.clientHeight < 350) loadMore().catch(() => {});
-        if (body.scrollTop < 200) loadPrevious().catch(() => {});
+        const movingUp = body.scrollTop < lastScrollTop - 1;
+        lastScrollTop = body.scrollTop;
+        const boundaryTop = overlay.querySelector('.ldp-up-sentinel').getBoundingClientRect().top;
+        if (movingUp && boundaryTop >= body.getBoundingClientRect().top - 160) loadPrevious().catch(() => {});
       };
       body.addEventListener('scroll', checkEdges, { passive:true, signal });
       const sentinel = new IntersectionObserver((entries) => {
@@ -4769,10 +5114,116 @@ SOFTWARE.
     }
   }
 
+  const POPUP_INTENT_KEY = 'quiet_reader_popup_intent_v1';
+  let modeSwitchPending = null, applyingModeSetting = false, readerInitialized = false;
+  function navigatePopupFromNative(topicId, floor) {
+    const nonce = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID()
+      : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+    const now = Date.now();
+    const intent = { topicId:Number(topicId), floor:Number(floor), nonce, issuedAt:now,
+      expiresAt:now + 45000, targetPath:'/latest', mode:'popup' };
+    try { sessionStorage.setItem(POPUP_INTENT_KEY, JSON.stringify(intent)); }
+    catch { throw new Error('无法保存本次切换位置，已保留原生页面；请先回列表页再打开弹窗'); }
+    const url = new URL(intent.targetPath, location.origin);
+    url.searchParams.set('qrpopup', nonce);
+    try { location.assign(url.href); }
+    catch (error) {
+      sessionStorage.removeItem(POPUP_INTENT_KEY);
+      throw new Error('列表页跳转未完成，已保留原生页面，请手动回列表后打开弹窗');
+    }
+    return null;
+  }
+  async function initReader() {
+    if (readerInitialized) return null;
+    readerInitialized = true;
+    let intent = null;
+    const url = new URL(location.href);
+    try {
+      intent = JSON.parse(sessionStorage.getItem(POPUP_INTENT_KEY) || 'null');
+      sessionStorage.removeItem(POPUP_INTENT_KEY); // Consume before opening, including stale or mismatched intents.
+    } catch { /* Invalid or unavailable session storage never triggers an opening. */ }
+    const entry = performance.getEntriesByType('navigation')[0];
+    const now = Date.now();
+    const expected = intent?.targetPath === '/latest' && typeof intent.nonce === 'string'
+      ? new URL('/latest?qrpopup=' + encodeURIComponent(intent.nonce), location.origin).href : '';
+    const valid = intent?.mode === 'popup' && LDR.settings.get('readingMode') === 'popup'
+      && Number.isSafeInteger(intent.topicId) && intent.topicId > 0
+      && Number.isSafeInteger(intent.floor) && intent.floor > 0
+      && Number.isFinite(intent.issuedAt) && intent.issuedAt <= now
+      && intent.expiresAt === intent.issuedAt + 45000 && now < intent.expiresAt
+      && entry?.type === 'navigate' && entry.name === expected && url.href === expected;
+    if (url.pathname === '/latest' && url.searchParams.has('qrpopup')) {
+      url.searchParams.delete('qrpopup');
+      history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+    }
+    if (!valid) {
+      if (intent) LDR.log('本次弹窗切换位置已过期或页面不匹配，请从列表重新打开话题', 'warn');
+      return null;
+    }
+    try { return await openModal(intent.topicId, intent.floor, { automatic:false }); }
+    catch (error) {
+      if (error.name !== 'AbortError') LDR.log(`已回到列表，弹窗暂未打开：${error.message}`, 'error');
+      return null;
+    }
+  }
+  function currentReader() {
+    if (CURRENT_SESSION && !CURRENT_SESSION.closed) return CURRENT_SESSION;
+    return LDR.settings.get('readingMode') === 'native' ? LDR.nativeReader?.getCurrent() || null : null;
+  }
+  function setReadingMode(value) {
+    applyingModeSetting = true;
+    try { LDR.settings.set('readingMode', value); }
+    finally { applyingModeSetting = false; }
+  }
+  function switchReadingMode(next, previousSetting = LDR.settings.get('readingMode')) {
+    if (next !== 'popup' && next !== 'native') return Promise.reject(new Error('无效的阅读模式'));
+    if (modeSwitchPending) return Promise.reject(new Error('正在切换阅读模式，请稍候'));
+    const popup = CURRENT_SESSION && !CURRENT_SESSION.closed ? CURRENT_SESSION : null;
+    // A composer can belong to the underlying site even while the popup is in front of it.
+    if (popup?.hasDrafts() || LDR.nativeReader?.hasDrafts()) {
+      if (LDR.settings.get('readingMode') !== previousSetting) setReadingMode(previousSetting);
+      return Promise.reject(new Error('当前有未发送内容或正在上传，请先处理草稿后再切换阅读模式'));
+    }
+    const current = popup || LDR.nativeReader?.getCurrent() || null;
+    if (next === previousSetting && (!current || current.mode === next)) return Promise.resolve(current);
+    const topicId = current?.topicId;
+    const floor = current?.getCurrentFloor?.() || 1;
+    LDR.automation?.stop('阅读模式已切换');
+    setReadingMode(next);
+    const work = (async () => {
+      if (!current) return next === 'native' ? LDR.nativeReader?.getCurrent() || null : null;
+      current.close('mode');
+      try {
+        // Move off the native topic before starting a custom tracker. The original page,
+        // including its own screen tracker, is left by a normal full-page navigation.
+        if (current.mode === 'native' && next === 'popup') return navigatePopupFromNative(topicId, floor);
+        return next === 'native'
+          ? await LDR.nativeReader.open(topicId, floor)
+          : await openModal(topicId, floor);
+      } catch (error) {
+        setReadingMode(previousSetting);
+        // Failed read-only metadata/navigation must not leave a working popup discarded.
+        if (current.mode === 'popup' && !CURRENT_SESSION && !LDR.nativeReader?.hasDrafts()) {
+          await openModal(topicId, floor).catch(() => {});
+        }
+        throw error;
+      }
+    })();
+    const tracked = work.finally(() => { if (modeSwitchPending === tracked) modeSwitchPending = null; });
+    modeSwitchPending = tracked;
+    return tracked;
+  }
+
   LDR.reader = {
-    open:openModal,
-    getCurrent:() => CURRENT_SESSION && !CURRENT_SESSION.closed ? CURRENT_SESSION : null,
-    close(reason = 'user') { CURRENT_SESSION?.close(reason); },
+    init:initReader,
+    open(topicId, targetPostNumber = 0, options = {}) {
+      return LDR.settings.get('readingMode') === 'native'
+        ? LDR.nativeReader.open(topicId, targetPostNumber, options)
+        : openModal(topicId, targetPostNumber, options);
+    },
+    getCurrent:currentReader,
+    close(reason = 'user') { currentReader()?.close(reason); },
+    switchMode:switchReadingMode,
     parseTopicHref,
     listTopics() {
       const found = new Map();
@@ -4790,9 +5241,17 @@ SOFTWARE.
     },
   };
 
+  LDR.on('settings:changed', ({ key, value, previous }) => {
+    if (key !== 'readingMode' || applyingModeSetting) return;
+    switchReadingMode(value, previous).catch((error) => {
+      setReadingMode(previous);
+      if (error.name !== 'AbortError') LDR.log(error.message, 'warn');
+    });
+  });
+
   /* Title/notification/search interception returns to native navigation when disabled. */
   document.addEventListener('click', (event) => {
-    if (!LDR.settings.get('popupEnabled') || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || isControlPanelEvent(event)) return;
+    if (LDR.settings.get('readingMode') === 'native' || !LDR.settings.get('popupEnabled') || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || isControlPanelEvent(event)) return;
     const target = event.target instanceof Element ? event.target : event.target?.parentElement;
     const anchor = target?.closest('a.title, a.raw-topic-link, a.search-link, a.search-result-topic, a[href*="/t/"]');
     if (!anchor || anchor.closest('.ldp-overlay') || anchor.hasAttribute('download')) return;
@@ -4807,10 +5266,275 @@ SOFTWARE.
       if (error.name !== 'AbortError') LDR.log(error.message, 'error');
     });
   }, true);
-  /* Optional browsing controls. All navigation stays inside the reader. */
+  /* Observe the site's own topic stream. Rendering, interactions and server
+     timings remain entirely owned by the site in this mode. */
+  LDR.nativeReader = (() => {
+    let current = null;
+    let initialized = false;
+    let routeTimer = null;
+    let observer = null;
+    let refreshTimer = null;
+    let knownTopic = null;
+    const capabilities = Object.freeze({ autoLike: false, managedPagination: false, customTracking: false });
+
+    function abortError() { return new DOMException('操作已取消', 'AbortError'); }
+    function route() { return LDR.reader.parseTopicHref(location.href); }
+    function selected() { return LDR.settings.get('readingMode') === 'native'; }
+    function checkSignal(signal) { if (signal?.aborted) throw abortError(); }
+    async function fetchTopic(topicId, signal) {
+      checkSignal(signal);
+      const response = await fetch(new URL('/t/' + topicId + '.json', location.origin).href, {
+        credentials: 'same-origin', headers: { Accept: 'application/json' }, signal,
+      });
+      if (!response.ok) throw new Error('读取原生话题信息失败（HTTP ' + response.status + '）');
+      const data = await response.json();
+      checkSignal(signal);
+      if (Number(data.id) !== topicId || !Array.isArray(data.post_stream?.stream)) throw new Error('原生话题信息格式不正确');
+      knownTopic = data;
+      return data;
+    }
+    function visible(element) { return !!element && element.getClientRects().length > 0; }
+    function hasDrafts() {
+      const composer = document.querySelector('#reply-control');
+      if (!composer) return false;
+      const editors = Array.from(composer.querySelectorAll('textarea, [contenteditable="true"], input#reply-title, input[name="title"]'));
+      if (editors.some(node => String('value' in node ? node.value : node.textContent).trim())) return true;
+      if (Array.from(composer.querySelectorAll('#file-uploading, .uploading, [aria-busy="true"]')).some(visible)) return true;
+      // An unfamiliar visible composer is treated conservatively; never erase it.
+      return visible(composer) && !editors.length;
+    }
+    function viewport() {
+      const height = window.innerHeight || document.documentElement.clientHeight;
+      const header = document.querySelector('.d-header');
+      const headerRect = header?.getBoundingClientRect();
+      const top = headerRect && headerRect.top <= 0 && headerRect.bottom < height / 2
+        ? Math.max(0, headerRect.bottom) : 0;
+      return { top, bottom: height, height: Math.max(1, height - top), left: 0,
+        right: window.innerWidth || document.documentElement.clientWidth };
+    }
+    function postsFor(topicId) {
+      const posts = new Map();
+      document.querySelectorAll('.post-stream article[data-post-id], .topic-post article[data-post-id]').forEach(node => {
+        if (node.closest('.ldp-overlay, .embedded-posts, .post__embedded-posts')) return;
+        const nodeTopic = Number(node.dataset.topicId);
+        if (nodeTopic && nodeTopic !== Number(topicId)) return;
+        const wrapper = node.closest('[data-post-number]');
+        const number = Number(node.dataset.postNumber || wrapper?.dataset.postNumber || /^post_(\d+)$/.exec(node.id)?.[1]);
+        const id = Number(node.dataset.postId);
+        const content = node.querySelector('.cooked, .small-action-desc');
+        if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(number) || number <= 0 || !content) return;
+        const rect = content.getBoundingClientRect();
+        if (!content.isConnected || rect.width <= 0 || rect.height <= 0) return;
+        if (!posts.has(id)) posts.set(id, { id, number, node, content, post: { id, post_number: number } });
+      });
+      return Array.from(posts.values()).sort((a, b) => a.number - b.number);
+    }
+    function createSession(topicId) {
+      const controller = new AbortController();
+      const signal = controller.signal;
+      let metadata = null, metadataReady = false, failed = false;
+      let streamIds = new Set();
+      let readinessTimer, dwellTimer, resolveReady, rejectReady;
+      let lastTick = Date.now();
+      const dwell = new Map(), announced = new Set();
+      const readyPromise = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
+      readyPromise.catch(() => {});
+      const session = {
+        id: 'native-' + topicId + '-' + Date.now(), topicId, mode: 'native',
+        automatic: true, capabilities, signal, closed: false, ready: false,
+        overlay: document.documentElement,
+        body: document.scrollingElement || document.documentElement,
+        getPosts: () => postsFor(topicId).filter(post => !metadataReady || streamIds.has(post.id)),
+        getViewportRect: viewport,
+        hasDrafts,
+        getCurrentFloor() {
+          const box = viewport();
+          const post = session.getPosts().find(item => item.content.getBoundingClientRect().bottom > box.top + 20);
+          return post?.number || route()?.targetPostNumber || 1;
+        },
+        getScrollState() {
+          const box = viewport();
+          const posts = session.getPosts();
+          const lastId = metadata?.post_stream?.stream?.at(-1);
+          const terminal = posts.find(post => post.id === Number(lastId));
+          // Only the JSON stream's final real post can establish completion.
+          // Hidden boundary markers, recommendations and cloaked rows cannot.
+          const terminalRect = terminal?.content.getBoundingClientRect();
+          const atBottom = session.ready && terminalRect?.height > 0 && terminalRect?.width > 0
+            && terminal.content.isConnected && terminalRect.bottom <= box.bottom - 8
+            && (terminalRect.bottom > box.top + 8 || announced.has(terminal.id));
+          const lastBottom = posts.at(-1)?.content.getBoundingClientRect().bottom;
+          return { atBottom: !!atBottom, nearBottom: !!atBottom || (Number.isFinite(lastBottom) && lastBottom <= box.bottom + 140) };
+        },
+        getState() {
+          const lastId = metadata?.post_stream?.stream?.at(-1);
+          const posts = session.getPosts();
+          const ready = session.ready && posts.length > 0;
+          return { loading: !ready && !failed && !session.closed, ready,
+            failed, closed: session.closed,
+            hasMore: !posts.some(post => post.id === Number(lastId)),
+            totalPosts: metadata?.post_stream?.stream?.length || 0 };
+        },
+        scrollBy(distance) {
+          if (session.closed || signal.aborted || current !== session || route()?.topicId !== topicId) throw abortError();
+          window.scrollBy({ top: distance, left: 0, behavior: 'instant' });
+        },
+        loadMore: async () => {},
+        expandReplies: async () => {},
+        likePost: async () => false,
+        close(reason = 'user') {
+          if (session.closed) return;
+          session.closed = true;
+          session.ready = false;
+          clearTimeout(readinessTimer);
+          clearInterval(dwellTimer);
+          controller.abort();
+          rejectReady(abortError());
+          if (current === session) current = null;
+          LDR.emit('reader:closed', { session, reason });
+        },
+        refresh() {
+          if (session.closed || failed || session.ready || !metadataReady || !session.getPosts().length) return;
+          session.ready = true;
+          clearTimeout(readinessTimer);
+          resolveReady(session);
+          LDR.emit('reader:ready', { session });
+        },
+        readyPromise,
+      };
+      current = session;
+      function fail(error) {
+        if (session.closed || signal.aborted || failed) return;
+        failed = true;
+        clearTimeout(readinessTimer);
+        rejectReady(error);
+        LDR.emit('reader:error', { session, error });
+      }
+      readinessTimer = setTimeout(() => fail(new Error('未能确认原生帖子内容，请检查页面后重试')), 25000);
+      dwellTimer = setInterval(() => {
+        const now = Date.now(), delta = Math.max(0, Math.min(1200, now - lastTick));
+        lastTick = now;
+        if (!selected() || session.closed || !session.ready || document.visibilityState !== 'visible'
+          || document.querySelector('.ldp-overlay')) return;
+        const box = viewport();
+        session.getPosts().forEach(post => {
+          const rect = post.content.getBoundingClientRect();
+          const overlap = Math.max(0, Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top));
+          if (!post.content.isConnected || rect.width <= 0 || rect.height <= 0
+            || overlap < Math.min(rect.height, box.height) / 2) return;
+          dwell.set(post.id, (dwell.get(post.id) || 0) + delta);
+          if (dwell.get(post.id) < 1500 || announced.has(post.id)) return;
+          announced.add(post.id);
+          LDR.progress?.recordSeen(topicId, { id: post.id, number: post.number });
+          LDR.emit('reader:read', { topicId, postNumber: post.number, source: 'local' });
+        });
+      }, 1000);
+      LDR.emit('reader:opened', { session });
+      void (async () => {
+        try {
+          await LDR.progress?.ensureIdentity();
+          checkSignal(signal);
+          const data = await fetchTopic(topicId, signal);
+          checkSignal(signal);
+          metadata = data;
+          streamIds = new Set(data.post_stream.stream.map(Number));
+          metadataReady = true;
+          LDR.progress?.ingestServer(topicId, data.post_stream.posts || []);
+          session.refresh();
+        } catch (error) { if (error.name !== 'AbortError') fail(error); }
+      })();
+      return session;
+    }
+    function refreshRoute() {
+      if (!selected()) { current?.close('mode'); return null; }
+      const parsed = route();
+      if (!parsed) { current?.close('route'); return null; }
+      if (current && current.topicId !== parsed.topicId) current.close('route');
+      if (!current) createSession(parsed.topicId);
+      current.refresh();
+      return current;
+    }
+    function getCurrent() { return refreshRoute(); }
+    async function open(topicId, targetPostNumber = 0, options = {}) {
+      topicId = Number(topicId);
+      if (!Number.isSafeInteger(topicId) || topicId <= 0) throw new Error('无效的话题编号');
+      checkSignal(options.signal);
+      if (!selected()) throw new Error('请先选择原生页面模式');
+      const existing = getCurrent();
+      if (existing?.topicId === topicId && !targetPostNumber) return existing.readyPromise;
+      if (hasDrafts()) throw new Error('原生编辑器有未发送内容或正在上传，请先处理后再换帖');
+      let floor = Math.max(1, Number(targetPostNumber) || 1);
+      let targetTopic = knownTopic?.id === topicId ? knownTopic : null;
+      if (!targetPostNumber && LDR.settings.get('resumeReading') && LDR.progress?.resolveStart) {
+        const start = await LDR.progress.resolveStart(topicId, { signal: options.signal });
+        floor = Math.max(1, Number(start.postNumber) || 1);
+        if (Number(start.topic?.id) === topicId) targetTopic = start.topic;
+      }
+      // A placeholder slug causes a canonical redirect which removes unknown
+      // query parameters, including the one-use continuation nonce.
+      if (!targetTopic?.slug) targetTopic = await fetchTopic(topicId, options.signal);
+      checkSignal(options.signal);
+      if (!selected()) throw abortError();
+      if (hasDrafts()) throw new Error('原生编辑器有未发送内容或正在上传，请先处理后再换帖');
+      if (typeof targetTopic.slug !== 'string' || !targetTopic.slug.trim()) throw new Error('未能确认话题的正式地址，已取消跳转');
+      let slug = targetTopic.slug;
+      try { slug = decodeURIComponent(slug); } catch (_) { /* an unescaped percent sign is encoded below */ }
+      const url = new URL('/t/' + encodeURIComponent(slug) + '/' + topicId + '/' + floor, location.origin);
+      if (options.beforeNavigate) {
+        const nonce = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID()
+          : Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+        url.searchParams.set('qrnav', nonce);
+        if (options.beforeNavigate({ topicId, targetPostNumber: floor, url: url.href, nonce }) !== true) throw abortError();
+      }
+      checkSignal(options.signal);
+      // Explicit full navigation needs no private SPA router. A one-use handoff
+      // can resume an authorized run in the destination document only.
+      location.assign(url.href);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { cleanup(); reject(new Error('原生页面跳转未完成，请手动重试')); }, 30000);
+        const cancel = () => { cleanup(); reject(abortError()); };
+        function cleanup() { clearTimeout(timer); options.signal?.removeEventListener('abort', cancel); }
+        options.signal?.addEventListener('abort', cancel, { once: true });
+      });
+    }
+    function init() {
+      if (initialized) return;
+      initialized = true;
+      const scheduleRefresh = () => {
+        if (refreshTimer) return;
+        refreshTimer = setTimeout(() => { refreshTimer = null; refreshRoute(); }, 80);
+      };
+      observer = new MutationObserver(scheduleRefresh);
+      observer.observe(document.body, { childList: true, subtree: true });
+      routeTimer = setInterval(refreshRoute, 500);
+      window.addEventListener('popstate', scheduleRefresh);
+      window.addEventListener('pageshow', () => {
+        if (!routeTimer) {
+          observer.observe(document.body, { childList: true, subtree: true });
+          routeTimer = setInterval(refreshRoute, 500);
+        }
+        scheduleRefresh();
+      });
+      window.addEventListener('pagehide', () => {
+        // Automation owns the navigation handoff. Do not emit a close event here
+        // before it has copied the authorized run into the destination document.
+        clearInterval(routeTimer);
+        routeTimer = null;
+        clearTimeout(refreshTimer);
+        observer.disconnect();
+      });
+      LDR.on('settings:changed', ({ key }) => { if (key === 'readingMode') refreshRoute(); });
+      refreshRoute();
+    }
+    return { init, open, getCurrent, hasDrafts, close(reason = 'user') { current?.close(reason); } };
+  })();
+
+  /* One controller for the popup and the site's native topic view. */
   LDR.automation = (() => {
     const LEASE_KEY = 'quiet_reader_run_lease_v1';
     const SCHEDULE_KEY = 'quiet_reader_schedule_last_v1';
+    const HANDOFF_KEY = 'quiet_reader_native_handoff_v1';
+    const HANDOFF_TTL = 45000;
     const tabId = (typeof crypto !== 'undefined' && crypto.randomUUID)
       ? crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(36).slice(2);
     const SPEEDS = {
@@ -4833,6 +5557,9 @@ SOFTWARE.
     };
 
     function setting(key) { return LDR.settings.get(key); }
+    function readingMode() { return setting('readingMode') === 'native' ? 'native' : 'popup'; }
+    function canRun() { return setting('autoScroll') || setting('autoNext') || (readingMode() === 'popup' && setting('autoLike')); }
+    function readerEnabled() { return readingMode() === 'native' || setting('popupEnabled'); }
     function abortError() { return new DOMException('操作已取消', 'AbortError'); }
     function isAbort(error) { return error && error.name === 'AbortError'; }
     function ownerActive(owner, token) {
@@ -4961,9 +5688,161 @@ SOFTWARE.
     function markScheduledDay() {
       try { localStorage.setItem(SCHEDULE_KEY, localDay()); } catch (_) { /* lease already guards this run */ }
     }
+    function newOwner(scope = setting('queueScope')) {
+      return {
+        mode: readingMode(), queue: [], queued: new Set(), attempted: new Set(), completed: new Set(),
+        readKeys: new Set(), listPages: new Set(), cursor: null, scope, queueInitialized: false,
+        session: null, openPromise: null, openingTopic: null, pendingTopic: null, topicStarted: false,
+        activeMs: 0, activeAt: 0, topicMs: 0, topicAt: 0,
+        seenFloors: new Set(), visibleSince: new Map(), likeDecisions: new Set(),
+        likedPosts: 0, pendingLikes: 0, likeBudgetUsed: 0,
+        lastLikeAt: 0, bottomSince: 0, lastExpandHeight: -1, pauseReason: '',
+        navigation: null, nextResumeState: 'running',
+      };
+    }
+    function readHandoff() {
+      try { return JSON.parse(sessionStorage.getItem(HANDOFF_KEY) || 'null'); } catch (_) { return null; }
+    }
+    function discardHandoff(record) {
+      try { sessionStorage.removeItem(HANDOFF_KEY); } catch (_) { /* unavailable storage */ }
+      try {
+        const lease = readLease();
+        if (record && lease?.token === record.sourceLease && lease.transfer?.nonce === record.nonce) {
+          localStorage.removeItem(LEASE_KEY);
+        }
+      } catch (_) { /* the transfer lease expires automatically */ }
+    }
+    function clearHandoff(owner) {
+      if (!owner?.navigation) return;
+      clearTimeout(owner.navigation.timer);
+      discardHandoff(owner.navigation.record);
+      owner.navigation = null;
+    }
+    function prepareNavigation(owner, token, target) {
+      assertActive(owner, token);
+      if (owner.mode !== 'native' || !ownsLease()) throw abortError();
+      freezeClocks(owner);
+      const issuedAt = Date.now();
+      const record = {
+        schema: 1, mode: 'native', nonce: target.nonce, issuedAt, expiresAt: issuedAt + HANDOFF_TTL,
+        targetTopicId: target.topicId, targetFloor: target.targetPostNumber, targetUrl: target.url,
+        sourceLease: leaseToken, sourceTab: tabId,
+        desiredState: owner.nextResumeState, pauseReason: owner.nextResumeState === 'paused' ? 'manual' : '',
+        scope: owner.scope, queueInitialized: owner.queueInitialized, queue: owner.queue,
+        attempted: Array.from(owner.attempted), completed: Array.from(owner.completed),
+        readKeys: Array.from(owner.readKeys), listPages: Array.from(owner.listPages), cursor: owner.cursor,
+        activeMs: owner.activeMs, likedPosts: owner.likedPosts, likeBudgetUsed: owner.likeBudgetUsed,
+      };
+      const serialized = JSON.stringify(record);
+      if (serialized.length > 2000000) throw new Error('本轮队列过大，无法安全携带到下一页');
+      try {
+        sessionStorage.setItem(HANDOFF_KEY, serialized);
+        localStorage.setItem(LEASE_KEY, JSON.stringify({ tabId, token: leaseToken, expires: record.expiresAt,
+          transfer: { nonce: record.nonce, topicId: record.targetTopicId, floor: record.targetFloor } }));
+      } catch (_) {
+        discardHandoff(record);
+        throw new Error('无法保存本标签页的阅读队列，已取消跳转');
+      }
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+      owner.navigation = { record, timer: setTimeout(() => {
+        if (run === owner && owner.navigation?.record.nonce === record.nonce) finish('原生页面交接已超时，请手动重新开始', true);
+      }, HANDOFF_TTL) };
+      view.reason = '正在打开下一原生页面';
+      publish(true);
+      return true;
+    }
+    function updatePendingNavigation(owner, state, reason) {
+      const pending = owner.navigation;
+      if (!pending || Date.now() >= pending.record.expiresAt || !ownsLease()) return false;
+      pending.record.desiredState = state;
+      pending.record.pauseReason = reason;
+      try { sessionStorage.setItem(HANDOFF_KEY, JSON.stringify(pending.record)); return true; }
+      catch (_) { clearHandoff(owner); return false; }
+    }
+    function matchesTarget(urlString, record) {
+      try {
+        const url = new URL(urlString, location.origin);
+        const parsed = LDR.reader.parseTopicHref(url.href);
+        return url.origin === location.origin && parsed?.topicId === record.targetTopicId
+          && (parsed.targetPostNumber || 1) === record.targetFloor
+          && url.searchParams.getAll('qrnav').length === 1 && url.searchParams.get('qrnav') === record.nonce;
+      } catch (_) { return false; }
+    }
+    function restoreNavigation() {
+      const record = readHandoff();
+      if (!record) return false;
+      const entry = typeof performance !== 'undefined' ? performance.getEntriesByType?.('navigation')?.[0] : null;
+      const lease = readLease();
+      const arrays = ['queue', 'attempted', 'completed', 'readKeys', 'listPages'];
+      const valid = readingMode() === 'native' && canRun() && record.schema === 1 && record.mode === 'native'
+        && ['running', 'paused'].includes(record.desiredState)
+        && ['current', 'latest', 'new', 'unread'].includes(record.scope)
+        && Number.isSafeInteger(record.targetTopicId) && record.targetTopicId > 0
+        && Number.isSafeInteger(record.targetFloor) && record.targetFloor > 0
+        && Number.isFinite(record.activeMs) && record.activeMs >= 0
+        && record.issuedAt <= Date.now() && record.expiresAt > Date.now()
+        && record.expiresAt - record.issuedAt === HANDOFF_TTL
+        && arrays.every(key => Array.isArray(record[key]))
+        && entry?.type === 'navigate' && matchesTarget(entry.name, record) && matchesTarget(location.href, record)
+        && lease?.token === record.sourceLease && lease.tabId === record.sourceTab
+        && lease.transfer?.nonce === record.nonce && lease.transfer.topicId === record.targetTopicId
+        && lease.transfer.floor === record.targetFloor;
+      if (!valid) { discardHandoff(record); return false; }
+      // Consume before attaching or awaiting content. Refresh/back cannot replay it.
+      try { sessionStorage.removeItem(HANDOFF_KEY); } catch (_) { discardHandoff(record); return false; }
+      const token = tabId + ':' + Date.now() + ':' + Math.random().toString(36).slice(2);
+      try {
+        localStorage.setItem(LEASE_KEY, JSON.stringify({ tabId, token, expires: Date.now() + 120000 }));
+        if (readLease()?.token !== token) return false;
+        leaseToken = token;
+      } catch (_) { return false; }
+      const session = LDR.reader.getCurrent();
+      if (!session || session.mode !== 'native' || session.topicId !== record.targetTopicId) {
+        releaseLease();
+        return false;
+      }
+      const owner = newOwner(record.scope);
+      owner.attempted = new Set(record.attempted.map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
+      owner.completed = new Set(record.completed.map(Number).filter(id => Number.isSafeInteger(id) && id > 0));
+      owner.readKeys = new Set(record.readKeys.filter(key => /^\d+:\d+$/.test(key)));
+      owner.listPages = new Set(record.listPages.filter(url => typeof url === 'string'));
+      owner.queueInitialized = !!record.queueInitialized;
+      addQueue(owner, record.queue);
+      try { owner.cursor = record.cursor ? safeListUrl(record.cursor) : null; }
+      catch (_) { releaseLease(); return false; }
+      owner.activeMs = record.activeMs;
+      owner.likedPosts = Math.max(0, Number(record.likedPosts) || 0);
+      owner.likeBudgetUsed = Math.max(owner.likedPosts, Number(record.likeBudgetUsed) || 0);
+      owner.pauseReason = record.pauseReason || 'manual';
+      run = owner;
+      Object.assign(view, { state: record.desiredState, reason: '已接续本标签页的阅读队列',
+        completedTopics: owner.completed.size, readPosts: owner.readKeys.size, likedPosts: owner.likedPosts,
+        currentTopicId: record.targetTopicId, elapsedMs: owner.activeMs });
+      attachSession(owner, session);
+      try {
+        const clean = new URL(location.href);
+        clean.searchParams.delete('qrnav');
+        history.replaceState(history.state, '', clean.href);
+      } catch (_) { /* replay is already prevented by one-use storage */ }
+      const hidden = setting('pauseWhenHidden') && document.visibilityState !== 'visible';
+      const explicitPause = record.desiredState === 'paused' && record.pauseReason !== 'hidden';
+      if (explicitPause || hidden) {
+        view.state = 'paused';
+        owner.pauseReason = explicitPause ? record.pauseReason || 'manual' : 'hidden';
+        owner.topicAt = 0;
+        view.reason = explicitPause ? '已切换到下一原生页面，保持暂停' : '标签页在后台，等待回到前台';
+        releaseLease();
+        publish(true);
+      } else {
+        owner.pauseReason = '';
+        launchPhase(owner);
+      }
+      return true;
+    }
     function addQueue(owner, topics) {
       for (const item of topics || []) {
-        const id = Number(item.id);
+        const id = Number(item?.id);
         if (!Number.isSafeInteger(id) || id <= 0 || owner.queued.has(id) || owner.attempted.has(id)) continue;
         owner.queued.add(id);
         owner.queue.push({ id, title: String(item.title || ''), url: String(item.url || '') });
@@ -5037,13 +5916,33 @@ SOFTWARE.
       view.reason = '正在阅读当前帖子';
       publish(true);
     }
-    async function openTopic(owner, token, topic) {
+    async function openTopic(owner, token, topic, requireAutoNext = false) {
       assertActive(owner, token);
       owner.openingTopic = topic.id;
+      owner.pendingTopic = topic;
       view.currentTopicId = topic.id;
       view.reason = '正在打开帖子';
       publish(true);
-      const promise = Promise.resolve(LDR.reader.open(topic.id, 0, { automatic: true }));
+      const promise = Promise.resolve(LDR.reader.open(topic.id, 0, {
+        // A paused popup may finish loading for manual reading. Native lookup
+        // must be cancelled before it can commit a full-page navigation.
+        automatic: true, signal: owner.mode === 'native' ? phaseAbort.signal : undefined,
+        beforeNavigate: target => {
+          assertActive(owner, token);
+          // Native resume-position lookup may await several read-only requests.
+          // Recheck permissions after that lookup, immediately before navigation.
+          if (requireAutoNext && !setting('autoNext')) {
+            finish('当前帖子已完成，自动换帖已关闭');
+            return false;
+          }
+          if (requireAutoNext && (view.completedTopics >= setting('maxTopics')
+            || activeElapsed(owner) >= setting('maxMinutes') * 60000)) {
+            finish('已达到本轮阅读上限');
+            return false;
+          }
+          return prepareNavigation(owner, token, target);
+        },
+      }));
       owner.openPromise = promise;
       promise.then(session => {
         if (run !== owner) {
@@ -5056,6 +5955,7 @@ SOFTWARE.
         if (owner.openPromise === promise) {
           owner.openPromise = null;
           owner.openingTopic = null;
+          owner.pendingTopic = null;
         }
       });
       const session = await guarded(promise, owner, token);
@@ -5063,7 +5963,7 @@ SOFTWARE.
       return session;
     }
     function visiblePosts(session) {
-      const root = session.body.getBoundingClientRect();
+      const root = session.getViewportRect ? session.getViewportRect() : session.body.getBoundingClientRect();
       return session.getPosts().filter(post => {
         const node = post.content || post.node;
         if (!node || !node.isConnected) return false;
@@ -5086,7 +5986,7 @@ SOFTWARE.
       for (const key of owner.visibleSince.keys()) {
         if (!visibleIds.has(key)) owner.visibleSince.delete(key);
       }
-      if (!setting('autoLike') || !setting('showReactions') || setting('maxLikes') <= 0
+      if (session.capabilities?.autoLike === false || !setting('autoLike') || !setting('showReactions') || setting('maxLikes') <= 0
         || owner.likeBudgetUsed >= setting('maxLikes') || Date.now() - owner.lastLikeAt < 5000) return;
       for (const post of posts) {
         assertActive(owner, token);
@@ -5132,6 +6032,7 @@ SOFTWARE.
     }
     function finish(reason, error = false) {
       const owner = run;
+      clearHandoff(owner);
       if (owner) freezeClocks(owner);
       cancelPhase();
       releaseLease();
@@ -5179,7 +6080,7 @@ SOFTWARE.
       }
       assertActive(owner, token);
       // reader.open performs the draft check before closing the current modal.
-      await openTopic(owner, token, topic);
+      await openTopic(owner, token, topic, true);
       return true;
     }
     async function loop(owner, token) {
@@ -5197,7 +6098,8 @@ SOFTWARE.
           await openTopic(owner, token, topic);
         }
         while (ownerActive(owner, token)) {
-          if (!setting('popupEnabled')) { stop('弹窗阅读已关闭'); return; }
+          if (!readerEnabled()) { stop('弹窗阅读已关闭'); return; }
+          if (readingMode() !== owner.mode) { stop('阅读模式已切换'); return; }
           if (setting('pauseWhenHidden') && document.visibilityState !== 'visible') {
             pause('hidden');
             return;
@@ -5237,9 +6139,13 @@ SOFTWARE.
             continue;
           }
           const body = session.body;
-          const nearBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 140;
-          const atBottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 8;
-          if (nearBottom && status.hasMore) {
+          const scrollState = session.getScrollState ? session.getScrollState() : {
+            nearBottom: body.scrollTop + body.clientHeight >= body.scrollHeight - 140,
+            atBottom: body.scrollTop + body.clientHeight >= body.scrollHeight - 8,
+          };
+          const { nearBottom, atBottom } = scrollState;
+          const managedPagination = session.capabilities?.managedPagination !== false;
+          if (managedPagination && nearBottom && status.hasMore) {
             view.reason = '正在加载后续楼层';
             publish();
             await guarded(session.loadMore(), owner, token);
@@ -5247,7 +6153,7 @@ SOFTWARE.
             await wait(150, owner, token);
             continue;
           }
-          if (atBottom && !status.hasMore) {
+          if (atBottom && (!managedPagination || !status.hasMore)) {
             // Existing manual tree views may still have collapsed child branches.
             if (!session.automatic && session.expandReplies && owner.lastExpandHeight !== body.scrollHeight) {
               owner.lastExpandHeight = body.scrollHeight;
@@ -5280,9 +6186,10 @@ SOFTWARE.
           await wait(speed.gap * scale, owner, token);
           assertActive(owner, token);
           if (!setting('autoScroll')) continue;
-          // Only the reader's scrollable body is moved. No document/window scrolling.
-          const distance = Math.max(40, Math.round(body.clientHeight * speed.fraction * scale));
-          body.scrollTop = Math.min(body.scrollHeight - body.clientHeight, body.scrollTop + distance);
+          const height = session.getViewportRect ? session.getViewportRect().height : body.clientHeight;
+          const distance = Math.max(40, Math.round(height * speed.fraction * scale));
+          if (session.scrollBy) session.scrollBy(distance);
+          else body.scrollTop = Math.min(body.scrollHeight - body.clientHeight, body.scrollTop + distance);
         }
       } catch (error) {
         if (isAbort(error) || !ownerActive(owner, token)) return;
@@ -5305,36 +6212,27 @@ SOFTWARE.
     async function begin(source) {
       if (view.state === 'running') return;
       if (view.state === 'paused' && source === 'manual') return resume();
-      if (!setting('popupEnabled')) {
+      if (!readerEnabled()) {
         view.state = 'stopped'; view.reason = '请先开启弹窗阅读'; publish(true); return;
       }
-      if (!setting('autoScroll') && !setting('autoNext') && !setting('autoLike')) {
-        view.state = 'stopped'; view.reason = '请先开启自动滚动、自动换帖或自动点赞'; publish(true); return;
+      if (!canRun()) {
+        view.state = 'stopped'; view.reason = readingMode() === 'native' ? '请先开启自动滚动或自动换帖' : '请先开启自动滚动、自动换帖或自动点赞'; publish(true); return;
       }
       if (setting('pauseWhenHidden') && document.visibilityState !== 'visible') {
         view.state = 'stopped'; view.reason = '请回到当前标签页后开始'; publish(true); return;
       }
+      const existing = LDR.reader.getCurrent();
       const lockError = acquireLease();
       if (lockError) {
         view.state = 'stopped'; view.reason = lockError; LDR.log(lockError, 'warn'); publish(true); return;
       }
-      const owner = {
-        queue: [], queued: new Set(), attempted: new Set(), completed: new Set(),
-        readKeys: new Set(), listPages: new Set(), cursor: null,
-        scope: setting('queueScope'), queueInitialized: false,
-        session: null, openPromise: null, openingTopic: null, topicStarted: false,
-        activeMs: 0, activeAt: 0, topicMs: 0, topicAt: 0,
-        seenFloors: new Set(), visibleSince: new Map(), likeDecisions: new Set(),
-        likedPosts: 0, pendingLikes: 0, likeBudgetUsed: 0,
-        lastLikeAt: 0, bottomSince: 0, lastExpandHeight: -1, pauseReason: '',
-      };
+      const owner = newOwner();
       run = owner;
       Object.assign(view, {
         state: 'running', reason: '准备开始', completedTopics: 0, readPosts: 0,
         likedPosts: 0, currentTopicId: null, elapsedMs: 0,
       });
-      const existing = LDR.reader.getCurrent();
-      if (existing && !existing.closed && existing.getState().ready) attachSession(owner, existing);
+      if (existing && !existing.closed && (existing.getState().ready || existing.mode === 'native')) attachSession(owner, existing);
       markScheduledDay();
       LDR.log(source === 'schedule' ? '定时启动本轮阅读' : '开始本轮阅读');
       launchPhase(owner);
@@ -5343,10 +6241,29 @@ SOFTWARE.
     function pause(reason = 'manual') {
       if (!run || view.state !== 'running') return;
       const owner = run;
+      if (reason === 'hidden' && owner.navigation?.record.desiredState === 'paused'
+        && owner.navigation.record.pauseReason !== 'hidden') {
+        reason = owner.navigation.record.pauseReason || 'manual';
+      }
       freezeClocks(owner);
       owner.pauseReason = reason;
       cancelPhase();
-      releaseLease();
+      if (owner.mode === 'native' && !owner.navigation && owner.pendingTopic) {
+        // A cancelled resume-position/slug lookup has not navigated yet. Put its
+        // topic back so Resume retries it rather than skipping a consumed item.
+        const topic = owner.pendingTopic;
+        owner.attempted.delete(topic.id);
+        if (!owner.queued.has(topic.id)) {
+          owner.queued.add(topic.id);
+          owner.queue.unshift(topic);
+        }
+        owner.openPromise = null;
+        owner.openingTopic = null;
+        owner.pendingTopic = null;
+      }
+      if (owner.navigation) {
+        if (!updatePendingNavigation(owner, 'paused', reason)) clearHandoff(owner);
+      } else releaseLease();
       view.state = 'paused';
       view.reason = reason === 'hidden' ? '标签页已切到后台，自动浏览已暂停'
         : reason === 'interaction' ? '你已手动接管，点击继续可恢复'
@@ -5357,8 +6274,15 @@ SOFTWARE.
     }
     async function resume() {
       if (!run || view.state !== 'paused') return;
-      if (!setting('popupEnabled')) { stop('弹窗阅读已关闭'); return; }
+      if (!readerEnabled()) { stop('弹窗阅读已关闭'); return; }
       if (setting('pauseWhenHidden') && document.visibilityState !== 'visible') return;
+      if (run.navigation) {
+        if (!updatePendingNavigation(run, 'running', '')) { stop('原生页面交接已失效'); return; }
+        view.state = 'running';
+        view.reason = '正在等待原生页面跳转';
+        publish(true);
+        return;
+      }
       const lockError = acquireLease();
       if (lockError) { view.reason = lockError; publish(true); return; }
       run.pauseReason = '';
@@ -5367,6 +6291,7 @@ SOFTWARE.
     }
     function stop(reason = '已停止') {
       const owner = run;
+      clearHandoff(owner);
       if (owner) freezeClocks(owner);
       cancelPhase();
       releaseLease();
@@ -5385,6 +6310,7 @@ SOFTWARE.
         return;
       }
       const owner = run;
+      if (owner.navigation) { LDR.log('原生页面正在跳转，请稍候'); return; }
       const wasPaused = view.state === 'paused';
       freezeClocks(owner);
       cancelPhase();
@@ -5403,7 +6329,9 @@ SOFTWARE.
         const topic = await takeNext(owner, token);
         if (!topic) { finish('没有下一帖'); return; }
         assertActive(owner, token);
+        owner.nextResumeState = wasPaused ? 'paused' : 'running';
         await openTopic(owner, token, topic);
+        owner.nextResumeState = 'running';
         if (wasPaused) pause('manual');
         else launchPhase(owner);
       } catch (error) {
@@ -5477,7 +6405,8 @@ SOFTWARE.
         finish(error?.message || '阅读窗口加载失败', true);
       });
       LDR.on('settings:changed', ({ key, value }) => {
-        if (key === 'popupEnabled' && !value && run) stop('弹窗阅读已关闭');
+        if (key === 'popupEnabled' && !value && run?.mode === 'popup') stop('弹窗阅读已关闭');
+        if (key === 'readingMode' && run && value !== run.mode) stop('阅读模式已切换');
         if (key === 'scheduleEnabled' || key === 'scheduleTime') updateScheduler();
         if (key === 'pauseWhenHidden' && value && document.visibilityState !== 'visible' && run) pause('hidden');
         publish(true);
@@ -5497,8 +6426,22 @@ SOFTWARE.
         }
       });
       window.addEventListener('pagehide', () => {
-        stop('页面已离开，自动浏览已停止');
+        if (run?.navigation && Date.now() < run.navigation.record.expiresAt && ownsLease()) {
+          const owner = run;
+          freezeClocks(owner);
+          clearTimeout(owner.navigation.timer);
+          cancelPhase();
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+          // Keep only the short transfer lease; the new document claims it once.
+          leaseToken = '';
+          run = null;
+          view.state = 'stopped';
+          view.reason = '本页面已交接阅读队列';
+          publish(true);
+        } else stop('页面已离开，自动浏览已停止');
       });
+      restoreNavigation();
       updateScheduler();
       publish(true);
     }
@@ -5506,5 +6449,7 @@ SOFTWARE.
   })();
 
   LDR.ui.init();
+  LDR.nativeReader.init();
   LDR.automation.init();
+  LDR.reader.init();
 })();
