@@ -162,6 +162,16 @@ async function pendingNavigation() {
   return h;
 }
 
+function composerFixture({ state = 'closed', editors = [], markers = [], shown = true } = {}) {
+  const classes = new Set(state.split(/\s+/));
+  return {
+    classList: { contains: name => classes.has(name) },
+    querySelectorAll: selector => selector.startsWith('textarea') ? editors : [],
+    querySelector: selector => markers.includes(selector) ? {} : null,
+    getClientRects: () => shown ? [{}] : [],
+  };
+}
+
 test('native reads the original DOM and records only local visible evidence', async () => {
   const h = harness();
   await h.tick(2100);
@@ -237,6 +247,43 @@ test('native draft checks prevent navigation and retain the original content', a
   h.composer = { querySelectorAll: selector => selector.startsWith('textarea') ? [textarea] : [], getClientRects: () => [{}] };
   await assert.rejects(h.native.open(102), /未发送/);
   assert.equal(textarea.value, 'unsent text');
+  assert.deepEqual(h.navigations, []);
+});
+
+test('empty native composer shells and placeholder UI do not count as drafts', async () => {
+  const h = harness();
+  for (const composer of [
+    composerFixture(),
+    composerFixture({ markers: ['.grippie', '.draft-text', '.saving-text'] }),
+    composerFixture({ state: 'open', markers: ['.grippie', '.editor-placeholder'] }),
+    composerFixture({ state: 'open', editors: [{ value: '  \n' }, { textContent: '' }] }),
+    composerFixture({ state: 'saving created-post', markers: ['.saving-text', '.draft-text'] }),
+  ]) {
+    h.composer = composer;
+    assert.equal(h.native.hasDrafts(), false);
+  }
+  h.composer = composerFixture();
+  void h.native.open(102).catch(() => {});
+  await h.until(() => h.navigations.length === 1);
+  assert.equal(new URL(h.navigations[0]).pathname, '/t/actual-topic-102/102/1');
+});
+
+test('actual text, collapsed drafts, active saves and uploads retain draft protection', async () => {
+  const h = harness();
+  for (const [name, composer] of [
+    ['reply text', composerFixture({ state: 'open', editors: [{ value: 'Unsent reply' }] })],
+    ['title only', composerFixture({ state: 'open', editors: [{ value: 'Unsent title', id: 'reply-title' }] })],
+    ['rich text', composerFixture({ state: 'open', editors: [{ textContent: 'Unsent rich-text reply' }] })],
+    ['hidden input', composerFixture({ editors: [{ value: 'Collapsed unsent text' }], shown: false })],
+    ['collapsed draft without editor', composerFixture({ state: 'draft', markers: ['.draft-text', '.saving-text'] })],
+    ['saving in progress', composerFixture({ state: 'saving', markers: ['.saving-text', '.draft-text'] })],
+    ['upload in progress', composerFixture({ state: 'open', markers: ['#file-uploading'] })],
+    ['hidden upload in progress', composerFixture({ state: 'draft', markers: ['#file-uploading'], shown: false })],
+  ]) {
+    h.composer = composer;
+    assert.equal(h.native.hasDrafts(), true, name);
+    await assert.rejects(h.native.open(102), /未发送/, name);
+  }
   assert.deepEqual(h.navigations, []);
 });
 
