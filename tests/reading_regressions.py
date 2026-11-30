@@ -18,7 +18,7 @@ from weakref import WeakSet
 
 from playwright.async_api import Error as PlaywrightError, async_playwright
 
-from browser_smoke import Fixture, ORIGIN, ROOT, SETTINGS_KEY, advance as advance_clock, current
+from browser_smoke import Fixture, HTML, ORIGIN, ROOT, SETTINGS_KEY, advance as advance_clock, current
 
 
 CLOCKED_PAGES = WeakSet()
@@ -90,6 +90,51 @@ class ReadingFixture(Fixture):
         return ('<!doctype html><meta charset="utf-8"><title>Fixture navigation</title>'
                 '<script>location.replace(' + json.dumps(target) + ');</script>')
 
+    @staticmethod
+    def composer_html():
+        # The site retains this sized closed shell without any editor. A minimized
+        # draft instead has an explicit draft state and preview, with editors removed.
+        return """<style>
+          #reply-control{position:fixed;left:20px;bottom:12px;width:340px;z-index:50;
+            background:white;border:1px solid #aabbb1;box-sizing:border-box}
+          #reply-control.closed{height:12px}#reply-control .grippie{height:10px}
+          #reply-control .reply-area,#reply-control.draft{padding:10px}
+          #reply-control input,#reply-control textarea{display:block;width:100%;margin:6px 0}
+          #reply-control textarea{height:80px}#reply-control .draft-text{min-height:22px}
+          #fixture-open-composer{position:fixed;left:20px;bottom:32px;z-index:40}
+        </style>
+        <button type="button" id="fixture-open-composer">编辑测试草稿</button>
+        <div id="reply-control" class="closed"><div class="grippie"></div></div>
+        <script>(() => {
+          const shell = document.getElementById('reply-control');
+          let title = '', body = '';
+          document.getElementById('fixture-open-composer').addEventListener('click', () => {
+            shell.className = 'open';
+            shell.innerHTML = '<div class="grippie"></div><div class="reply-area">'
+              + '<label>标题<input id="reply-title" name="title" aria-label="原生草稿标题"></label>'
+              + '<label>正文<textarea class="d-editor-input" aria-label="原生草稿正文"></textarea></label>'
+              + '<button type="button" data-fixture-compose="collapse">收起测试草稿</button>'
+              + '<button type="button" data-fixture-compose="discard">放弃测试草稿</button></div>';
+            shell.querySelector('input').value = title;
+            shell.querySelector('textarea').value = body;
+          });
+          shell.addEventListener('click', event => {
+            const action = event.target.closest('[data-fixture-compose]')?.dataset.fixtureCompose;
+            if (action === 'collapse') {
+              title = shell.querySelector('input').value;
+              body = shell.querySelector('textarea').value;
+              shell.className = 'draft';
+              shell.innerHTML = '<div class="grippie"></div><div class="draft-text"></div>'
+                + '<button type="button" data-fixture-compose="discard">放弃测试草稿</button>';
+              shell.querySelector('.draft-text').textContent = [title, body].filter(Boolean).join(' · ');
+            } else if (action === 'discard') {
+              title = ''; body = '';
+              shell.className = 'closed';
+              shell.innerHTML = '<div class="grippie"></div>';
+            }
+          });
+        })();</script>"""
+
     def native_html(self, topic, floor=1):
         clock_script = ""
         if self.handoff_behavior == "expired":
@@ -129,7 +174,8 @@ class ReadingFixture(Fixture):
             '<main><div class="post-stream">' + ''.join(articles) +
             '<div class="post-stream__bottom-boundary"></div></div>'
             '<div id="topic-bottom"></div><section class="suggested-topics">'
-            '<a class="title" href="/t/example/102">另一个话题</a></section></main>' + clock_script +
+            '<a class="title" href="/t/example/102">另一个话题</a></section></main>' +
+            self.composer_html() + clock_script +
             # Model the site's own topic-route positioning before the userscript.
             f'<script>document.getElementById("post_{floor}")?.scrollIntoView();</script>'
             '<script src="/quiet-reader-test.js"></script></html>'
@@ -214,6 +260,12 @@ class ReadingFixture(Fixture):
                         target + "?" + urlencode(query, doseq=True)))
                     return
             await route.fulfill(content_type="text/html", body=self.native_html(topic, floor))
+            return
+        elif request.is_navigation_request() and request.method == "GET" and not path.endswith(".json"):
+            self.record(request, parsed)
+            html = HTML.replace('<script src="/quiet-reader-test.js">',
+                                self.composer_html() + '<script src="/quiet-reader-test.js">')
+            await route.fulfill(content_type="text/html", body=html)
             return
         if data is None:
             return await super().route(route)
@@ -593,6 +645,9 @@ async def test_mode_round_trip_preserves_floor_without_native_underlay(browser):
     try:
         await open_popup(page)
         await jump_floor(page, 3)
+        closed_shell = await page.locator("#reply-control.closed").bounding_box()
+        assert closed_shell and closed_shell["width"] > 0 and closed_shell["height"] > 0
+        assert await page.locator("#reply-control textarea, #reply-control input, #reply-control [contenteditable]").count() == 0
         await panel(page)
         await page.get_by_role("combobox", name="阅读模式", exact=True).select_option("native")
         await wait_native_document(page)
@@ -607,6 +662,40 @@ async def test_mode_round_trip_preserves_floor_without_native_underlay(browser):
         await page.get_by_role("button", name="暂停", exact=True).click()
         assert (await current(page))["state"] == "paused"
         assert await page.evaluate("__qr.reader.getCurrent().getCurrentFloor()") == 3
+
+        native_url = page.url
+        async def reject_mode_switch():
+            await page.get_by_role("combobox", name="阅读模式", exact=True).select_option("popup")
+            await page.wait_for_function("""() => {
+              const select = document.getElementById('quiet-reader-controls').shadowRoot
+                .querySelector('[data-setting="readingMode"]');
+              return select.value === 'native' && !select.disabled;
+            }""")
+            assert page.url == native_url
+            assert await page.evaluate("__qr.settings.get('readingMode')") == "native"
+            assert await page.locator(".post-stream").count() == 1
+            assert await page.locator(".ldp-overlay").count() == 0
+
+        await page.get_by_role("button", name="编辑测试草稿", exact=True).click()
+        draft_body = page.get_by_role("textbox", name="原生草稿正文", exact=True)
+        draft_title = page.get_by_role("textbox", name="原生草稿标题", exact=True)
+        for body_text, title_text in (("保留尚未发送的正文", ""), ("", "保留尚未发送的标题")):
+            await draft_body.fill(body_text)
+            await draft_title.fill(title_text)
+            await reject_mode_switch()
+            assert await draft_body.input_value() == body_text
+            assert await draft_title.input_value() == title_text
+        await draft_body.fill("收起后仍须保留的正文")
+        await page.get_by_role("button", name="收起测试草稿", exact=True).click()
+        assert await page.locator("#reply-control.draft").count() == 1
+        assert await page.locator("#reply-control textarea, #reply-control input, #reply-control [contenteditable]").count() == 0
+        preview = await page.locator("#reply-control .draft-text").text_content()
+        assert "保留尚未发送的标题" in preview and "收起后仍须保留的正文" in preview
+        await reject_mode_switch()
+        assert await page.locator("#reply-control .draft-text").text_content() == preview
+        await page.get_by_role("button", name="放弃测试草稿", exact=True).click()
+        assert await page.locator("#reply-control.closed > .grippie").count() == 1
+        assert await page.locator("#reply-control .draft-text, #reply-control textarea, #reply-control input").count() == 0
 
         await page.get_by_role("combobox", name="阅读模式", exact=True).select_option("popup")
         await page.wait_for_url(re.compile(r"/latest(?:\?|$)"))
