@@ -25,15 +25,18 @@
       knownTopic = data;
       return data;
     }
-    function visible(element) { return !!element && element.getClientRects().length > 0; }
     function hasDrafts() {
       const composer = document.querySelector('#reply-control');
       if (!composer) return false;
       const editors = Array.from(composer.querySelectorAll('textarea, [contenteditable="true"], input#reply-title, input[name="title"]'));
-      if (editors.some(node => String('value' in node ? node.value : node.textContent).trim())) return true;
-      if (Array.from(composer.querySelectorAll('#file-uploading, .uploading, [aria-busy="true"]')).some(visible)) return true;
-      // An unfamiliar visible composer is treated conservatively; never erase it.
-      return visible(composer) && !editors.length;
+      if (editors.some(node => String(('value' in node ? node.value : node.textContent) ?? '').trim())) return true;
+      // This node exists only while the site is uploading/processing an upload.
+      if (composer.querySelector('#file-uploading')) return true;
+      // The site keeps an empty #reply-control shell mounted when closed. A
+      // collapsed draft removes its editor, so require its explicit state/marker.
+      if (composer.classList.contains('draft') && composer.querySelector('.draft-text')) return true;
+      return composer.classList.contains('saving') && !composer.classList.contains('created-post')
+        && !!composer.querySelector('.saving-text');
     }
     function viewport() {
       const height = window.innerHeight || document.documentElement.clientHeight;
