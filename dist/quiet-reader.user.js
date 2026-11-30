@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Quiet Reader · 阅读控制台
 // @namespace    https://github.com/kite8/quiet-reader
-// @version      2.2.0
+// @version      2.2.1
 // @description  原生与弹窗双模式、逐楼续读、楼层跳转与可暂停的连续浏览。
 // @author       Fashion; kite8
 // @license      MIT
@@ -47,7 +47,7 @@ SOFTWARE.
 
   // Quiet Reader: settings, events and isolated control panel.
   const LDR = (() => {
-    const VERSION = '2.2.0';
+    const VERSION = '2.2.1';
     const STORAGE_KEY = 'quiet_reader_settings_v1';
     const defaults = Object.freeze({
       readingMode: 'popup',
@@ -5293,15 +5293,18 @@ SOFTWARE.
       knownTopic = data;
       return data;
     }
-    function visible(element) { return !!element && element.getClientRects().length > 0; }
     function hasDrafts() {
       const composer = document.querySelector('#reply-control');
       if (!composer) return false;
       const editors = Array.from(composer.querySelectorAll('textarea, [contenteditable="true"], input#reply-title, input[name="title"]'));
-      if (editors.some(node => String('value' in node ? node.value : node.textContent).trim())) return true;
-      if (Array.from(composer.querySelectorAll('#file-uploading, .uploading, [aria-busy="true"]')).some(visible)) return true;
-      // An unfamiliar visible composer is treated conservatively; never erase it.
-      return visible(composer) && !editors.length;
+      if (editors.some(node => String(('value' in node ? node.value : node.textContent) ?? '').trim())) return true;
+      // This node exists only while the site is uploading/processing an upload.
+      if (composer.querySelector('#file-uploading')) return true;
+      // The site keeps an empty #reply-control shell mounted when closed. A
+      // collapsed draft removes its editor, so require its explicit state/marker.
+      if (composer.classList.contains('draft') && composer.querySelector('.draft-text')) return true;
+      return composer.classList.contains('saving') && !composer.classList.contains('created-post')
+        && !!composer.querySelector('.saving-text');
     }
     function viewport() {
       const height = window.innerHeight || document.documentElement.clientHeight;
